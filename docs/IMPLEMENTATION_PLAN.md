@@ -59,3 +59,10 @@ Checklist for implementing the **Worldwide Remote Job Hunter & Telegram Co-Pilot
 - [x] Fix `funnel_stats.scraped` so deferred candidates past `max_triage_per_cycle` are not double-counted
 - [x] Add 2 MB RSS response cap in `feeds.py` and per-site JobSpy summary diagnostics in `jobspy_runner.py`
 - [x] Add unit tests, verify `pytest -v` and `--dry-run`, and record Retrospective #8 in `docs/RETROSPECTIVE.md`
+
+## Main Point 8: Application Security Hardening
+- [x] Fix SSRF redirect hop validation & streaming 512 KB cap in `llm/drafter.py`
+- [x] Add `SecretRedactingFormatter` so exception tracebacks scrub tokens and DB URLs
+- [x] Sanitize all untrusted fields in `llm/prompts.py`, enforce private-chat check in `bot/middleware.py`, validate button URLs in `bot/keyboards.py`, and validate numeric Greenhouse `job_id` in `sources/ats.py`
+- [x] Strip secrets from `jobspy` subprocess env, use user-owned `0700` PM2 log dir in `ecosystem.config.cjs`, tighten trigger framing, add `docs/resume.md` to `.gitignore`, and `chmod 600 .env`
+- [x] Add security regression tests and record Retrospective #9 in `docs/RETROSPECTIVE.md`

@@ -37,7 +37,15 @@ async def start_trigger_server(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
         try:
-            raw = await asyncio.wait_for(reader.read(2048), timeout=3.0)
+            try:
+                raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=3.0)
+            except asyncio.IncompleteReadError as exc:
+                raw = exc.partial
+            except asyncio.LimitOverrunError:
+                writer.write(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 17\r\n\r\nPayload Too Large")
+                await writer.drain()
+                return
+
             text = raw.decode("utf-8", errors="ignore")
             lines = text.splitlines()
             request_line = lines[0] if lines else ""
@@ -70,7 +78,7 @@ async def start_trigger_server(
             except Exception:
                 pass
 
-    server = await asyncio.start_server(_handle_conn, host=host, port=port)
+    server = await asyncio.start_server(_handle_conn, host=host, port=port, limit=4096)
     logger.info("Worker trigger server listening on http://%s:%d/trigger", host, port)
     return server
 

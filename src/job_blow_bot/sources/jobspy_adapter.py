@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 
 from job_blow_bot.config import JobSpyConfig
@@ -12,6 +13,22 @@ from job_blow_bot.models import RawJob, SourceOutcome
 from job_blow_bot.pipeline.prefilter import clean_html
 
 logger = logging.getLogger(__name__)
+
+_SAFE_SUBPROCESS_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "PYTHONUNBUFFERED",
+)
+
+
+def _safe_subprocess_env() -> dict[str, str]:
+    """Return a minimal environment without leaking application secrets to child processes."""
+    return {k: os.environ[k] for k in _SAFE_SUBPROCESS_ENV_KEYS if k in os.environ}
 
 
 async def fetch_jobspy_isolated(
@@ -39,6 +56,7 @@ async def fetch_jobspy_isolated(
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=_safe_subprocess_env(),
     )
 
     try:

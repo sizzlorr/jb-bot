@@ -23,12 +23,13 @@ free -h
 # 3. Check localhost port 8765 is free for the /scan wakeup hook
 ss -tlnp | grep 8765 || echo "Port 8765 is free"
 
-# 4. Check if /tmp is mounted in RAM (tmpfs) to avoid SD-card wear from PM2 logs
-df -h /tmp
+# 4. Check XDG_RUNTIME_DIR (tmpfs) for user-owned 0700 PM2 logs
+echo "Runtime log dir: ${XDG_RUNTIME_DIR:-~/.pm2/logs}"
+df -h "${XDG_RUNTIME_DIR:-$HOME}"
 ```
 
 * **If port `8765` is already used** by your other bot, pick another unused port (e.g., `8766`) and set `WORKER_TRIGGER_PORT=8766` in `.env` on the Pi.
-* **If `/tmp` is NOT `tmpfs`** (shows `/dev/mmcblk...` instead of `tmpfs`), install `pm2-logrotate` so logs don't fill your SD card:
+* **If `XDG_RUNTIME_DIR` is not set** (logs fall back to `~/.pm2/logs` on SD card), install `pm2-logrotate` so logs don't fill your SD card:
   ```bash
   pm2 install pm2-logrotate
   pm2 set pm2-logrotate:max_size 5M

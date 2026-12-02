@@ -227,3 +227,43 @@ async def test_wwr_oversized_rss_is_isolated() -> None:
     assert by_source["remoteok"].ok
     assert not by_source["weworkremotely"].ok
     assert "byte limit" in (by_source["weworkremotely"].error or "")
+
+
+@pytest.mark.asyncio
+async def test_greenhouse_non_numeric_job_id_rejected() -> None:
+    with respx.mock(assert_all_mocked=True) as router:
+        router.get("https://boards-api.greenhouse.io/v1/boards/acme/jobs").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "id": "../admin",
+                            "title": "TypeScript Engineer",
+                            "absolute_url": "https://boards.greenhouse.io/acme/jobs/1",
+                        }
+                    ]
+                },
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            outcomes = await fetch_all_ats(
+                client, [CompanyTarget(provider="greenhouse", slug="acme")], asyncio.Semaphore(1)
+            )
+    assert outcomes[0].ok
+    assert outcomes[0].jobs[0].detail_url == ""
+
+
+def test_jobspy_subprocess_env_strips_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from job_blow_bot.sources.jobspy_adapter import _safe_subprocess_env
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://secret:pw@host/db")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:ABCDEF_SECRET_TOKEN")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSySecretKey1234567890")
+    monkeypatch.setenv("WORKER_TRIGGER_SECRET", "super-secret-hex")
+
+    env = _safe_subprocess_env()
+    assert "DATABASE_URL" not in env
+    assert "TELEGRAM_BOT_TOKEN" not in env
+    assert "GEMINI_API_KEY" not in env
+    assert "WORKER_TRIGGER_SECRET" not in env

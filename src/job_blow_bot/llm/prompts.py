@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+import re
+
 from job_blow_bot.config import ProfileConfig
 from job_blow_bot.models import RawJob
+
+_UNTRUSTED_TAG_RE = re.compile(r"</?untrusted_job_data>", re.IGNORECASE)
+
+
+def _sanitize_untrusted(text: str) -> str:
+    """Neutralize delimiter tags inside any untrusted job field."""
+    return _UNTRUSTED_TAG_RE.sub("[redacted_tag]", text or "")
 
 TRIAGE_RESPONSE_SCHEMA = {
     "type": "OBJECT",
@@ -67,16 +76,15 @@ def build_triage_prompt(
         "named 'n8n' — only give an n8n bonus when building n8n workflows/automations is part of the actual job "
         "responsibilities. (Score <= 4 if it primarily demands Avoid Specialties.) Keep summary <= 2 sentences."
     )
-    safe_desc = clean_desc.replace("</untrusted_job_data>", "[/untrusted_job_data]")
     user = (
         "Evaluate the following job posting and return JSON matching the schema.\n"
         "<untrusted_job_data>\n"
-        f"Source: {job.source}\n"
-        f"Company: {job.company}\n"
-        f"Title: {job.title}\n"
-        f"Listed Location: {job.location}\n"
-        f"Listed Compensation: {job.compensation or 'Not specified'}\n"
-        f"Description:\n{safe_desc}\n"
+        f"Source: {_sanitize_untrusted(job.source)}\n"
+        f"Company: {_sanitize_untrusted(job.company)}\n"
+        f"Title: {_sanitize_untrusted(job.title)}\n"
+        f"Listed Location: {_sanitize_untrusted(job.location)}\n"
+        f"Listed Compensation: {_sanitize_untrusted(job.compensation or 'Not specified')}\n"
+        f"Description:\n{_sanitize_untrusted(clean_desc)}\n"
         "</untrusted_job_data>"
     )
     return system, user
@@ -105,14 +113,13 @@ def build_draft_prompt(
         "   - Most Relevant Technical Experience (tied to the role's stack)\n"
         "Only claim skills/experience present in the candidate's resume."
     )
-    safe_job = job_text.replace("</untrusted_job_data>", "[/untrusted_job_data]")
     user = (
         f"<candidate_resume>\n{resume_text}\n</candidate_resume>\n\n"
         "<untrusted_job_data>\n"
-        f"Title: {title}\n"
-        f"Company: {company}\n"
-        f"URL: {apply_url}\n"
-        f"Job Details:\n{safe_job}\n"
+        f"Title: {_sanitize_untrusted(title)}\n"
+        f"Company: {_sanitize_untrusted(company)}\n"
+        f"URL: {_sanitize_untrusted(apply_url)}\n"
+        f"Job Details:\n{_sanitize_untrusted(job_text)}\n"
         "</untrusted_job_data>"
     )
     return system, user

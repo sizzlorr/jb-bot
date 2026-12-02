@@ -229,3 +229,44 @@ async def test_mute_commands_and_auto_cooldown() -> None:
     repo.count_recent_applications.assert_awaited_with("elevenlabs", 90)
     assert repo.mute_company.await_count == 2
     assert "Auto-muted" in tg.send_message.call_args_list[-1].args[1]
+
+
+def test_logging_formatter_redacts_tracebacks() -> None:
+    import io
+    import logging
+
+    from job_blow_bot.logging_setup import SecretRedactingFormatter
+
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    token = "123456:ABCDEF_SECRET_BOT_TOKEN_XYZ"
+    db_url = "postgresql://user:supersecret@ep-demo-pooler.neon.tech/neondb"
+    handler.setFormatter(SecretRedactingFormatter("%(message)s", secrets=(token, db_url)))
+
+    logger = logging.getLogger("test.redaction")
+    logger.handlers = [handler]
+    logger.setLevel(logging.ERROR)
+    logger.propagate = False
+
+    try:
+        raise RuntimeError(
+            f"HTTP error on https://api.telegram.org/bot{token}/getUpdates and {db_url}"
+        )
+    except RuntimeError:
+        logger.exception("Unhandled failure")
+
+    output = buf.getvalue()
+    assert token not in output
+    assert "supersecret" not in output
+    assert "[REDACTED]" in output
+
+
+def test_keyboard_rejects_non_http_apply_url() -> None:
+    from job_blow_bot.bot.keyboards import expired_card_keyboard, job_card_keyboard
+
+    uid_hex = "0123456789abcdef0123456789abcdef"
+    card_kb = job_card_keyboard(uid_hex, "javascript:alert(1)", status="notified", idx=1)
+    exp_kb = expired_card_keyboard(uid_hex, "file:///etc/passwd", idx=1)
+
+    assert all("url" not in btn for row in card_kb["inline_keyboard"] for btn in row)
+    assert all("url" not in btn for row in exp_kb["inline_keyboard"] for btn in row)

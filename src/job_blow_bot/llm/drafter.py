@@ -1,12 +1,13 @@
-"""Tier-2 Gemini application drafter with SSRF-safe live URL fallback."""
+"""Tier-2 Gemini application drafter with SSRF-safe streaming live URL fallback."""
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
 import socket
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -18,6 +19,7 @@ from job_blow_bot.pipeline.prefilter import clean_html
 logger = logging.getLogger(__name__)
 
 _MAX_FETCH_BYTES = 512 * 1024
+_MAX_REDIRECT_HOPS = 3
 
 
 def validate_public_http_url(url: str) -> bool:
@@ -67,18 +69,37 @@ def validate_public_http_url(url: str) -> bool:
 async def fetch_live_job_text(
     client: httpx.AsyncClient, url: str, max_chars: int = 5000
 ) -> str | None:
-    """Fetch and clean job description text from apply_url on demand."""
-    if not validate_public_http_url(url):
-        logger.warning("Blocked unsafe or non-public URL during draft fetch.")
-        return None
+    """Fetch and clean job description text with per-hop SSRF validation and bounded streaming."""
+    current_url = (url or "").strip()
     try:
-        resp = await client.get(url, timeout=10.0, follow_redirects=True)
-        resp.raise_for_status()
-        if not validate_public_http_url(str(resp.url)):
-            return None
-        raw = resp.text[:_MAX_FETCH_BYTES]
-        cleaned = clean_html(raw, max_chars=max_chars)
-        return cleaned or None
+        for _ in range(_MAX_REDIRECT_HOPS + 1):
+            if not await asyncio.to_thread(validate_public_http_url, current_url):
+                logger.warning("Blocked unsafe or non-public URL during draft fetch.")
+                return None
+
+            async with client.stream(
+                "GET", current_url, timeout=10.0, follow_redirects=False
+            ) as resp:
+                if resp.is_redirect:
+                    location = resp.headers.get("location")
+                    if not location:
+                        return None
+                    current_url = urljoin(current_url, location)
+                    continue
+
+                resp.raise_for_status()
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    remaining = _MAX_FETCH_BYTES - len(buf)
+                    if remaining <= 0:
+                        break
+                    buf.extend(chunk[:remaining])
+                raw = bytes(buf).decode("utf-8", errors="replace")
+                cleaned = clean_html(raw, max_chars=max_chars)
+                return cleaned or None
+
+        logger.warning("Too many redirects during live JD fetch.")
+        return None
     except Exception as exc:
         logger.info("Live JD fetch fallback failed (%s); using stored summary.", type(exc).__name__)
         return None

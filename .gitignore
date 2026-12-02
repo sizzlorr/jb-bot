@@ -1,7 +1,8 @@
-# Environment secrets
+# Environment secrets & personal resume (keep docs/resume.example.md tracked)
 .env
 .env.*
 !.env.example
+docs/resume.md
 
 # Python / uv
 .venv/

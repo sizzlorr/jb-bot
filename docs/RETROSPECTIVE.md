@@ -117,3 +117,18 @@ Real RSS profiling on `aarch64` caught two major memory spikes that unit tests a
 ### Verification
 - **Pytest:** `24/24` passed in `0.20s` (including fail-closed `/trigger`, AST SQL check, oversized RSS isolation, mute matching, and priority scoring).
 - **Dry-Run:** `sources ok=18 failed=0 | scraped=2054 unique=1963 passed_prefilter=367 | Peak RSS: 108.5 MB`.
+
+## Retrospective #9 — Application Security Hardening (2026-12-02)
+
+### Remediated Audit Findings
+1. **SSRF Redirect & Streaming Cap (`llm/drafter.py`):** Replaced `follow_redirects=True` with manual per-hop redirect validation (`max_hops=3`) via `asyncio.to_thread(validate_public_http_url, ...)` before each request, plus streaming body reads capped at `512 KB`.
+2. **Traceback Secret Redaction (`logging_setup.py`):** Added `SecretRedactingFormatter.format()` scrubbing the full rendered log line including chained tracebacks (`TELEGRAM_BOT_TOKEN` in URLs, `DATABASE_URL`, `GEMINI_API_KEY`).
+3. **Complete Prompt Delimiter Escaping (`llm/prompts.py`):** Applied case-insensitive `_sanitize_untrusted()` across every untrusted field (`source`, `company`, `title`, `location`, `compensation`, `apply_url`, `description`) in both triage and draft prompts.
+4. **Private-Chat Telegram Guard (`bot/middleware.py`):** Enforced `chat.id == ALLOWED_TELEGRAM_USER_ID` and `chat.type == "private"` whenever chat metadata is present, preventing group-chat leaks.
+5. **PM2 Log Permissions (`ecosystem.config.cjs`):** Switched logs from world-writable `/tmp` to user-owned `0700` `$XDG_RUNTIME_DIR/job-blow-bot` (tmpfs) or `~/.pm2/logs`.
+6. **Subprocess Env Allowlist (`sources/jobspy_adapter.py`):** Passed `_safe_subprocess_env()` to `create_subprocess_exec()` so DB/bot/Gemini secrets never enter `python-jobspy`.
+7. **Input & File Hygiene:** Enforced `isdigit()` on Greenhouse `job_id` (`sources/ats.py`), `http`/`https` button URL checks (`bot/keyboards.py`), `readuntil(b"\r\n\r\n", limit=4096)` on `/trigger` (`worker/main.py`), `docs/resume.md` added to `.gitignore`, and local `.env` restricted to `0600`.
+
+### Verification
+- `node -c ecosystem.config.cjs` passed; `.env` verified `0600` (`-rw-------`).
+- `.venv/bin/pytest -v`: **31/31** tests passed in `0.26s` (including 7 new security regression tests).

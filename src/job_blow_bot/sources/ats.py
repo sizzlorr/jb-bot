@@ -44,7 +44,7 @@ async def fetch_greenhouse(
         job_id = item.get("id")
         detail_url = (
             f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}"
-            if job_id is not None
+            if job_id is not None and str(job_id).isdigit()
             else ""
         )
         jobs.append(

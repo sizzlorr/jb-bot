@@ -83,3 +83,40 @@ async def test_authorized_user_allowed() -> None:
     )
     assert handled is True
     tg.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_group_chat_updates_dropped_even_from_allowed_user() -> None:
+    guard = SingleUserAuthGuard(allowed_user_id=999999)
+    tg = AsyncMock()
+    deps = BotDeps(
+        settings=Settings(allowed_telegram_user_id=999999),
+        repo=MagicMock(),
+        http_client=AsyncMock(),
+        tg=tg,
+        gemini=None,
+        auth=guard,
+    )
+
+    group_msg = {
+        "update_id": 104,
+        "message": {
+            "message_id": 3,
+            "chat": {"id": -100123456, "type": "group"},
+            "from": {"id": 999999, "is_bot": False, "first_name": "Owner"},
+            "text": "/stats",
+        },
+    }
+    group_cb = {
+        "update_id": 105,
+        "callback_query": {
+            "id": "cb-group",
+            "from": {"id": 999999, "is_bot": False, "first_name": "Owner"},
+            "message": {"message_id": 4, "chat": {"id": -100123456, "type": "supergroup"}},
+            "data": "open:" + ("a" * 32) + ":1",
+        },
+    }
+    assert await handle_update(group_msg, deps) is False
+    assert await handle_update(group_cb, deps) is False
+    tg.send_message.assert_not_awaited()
+    tg.answer_callback_query.assert_not_awaited()

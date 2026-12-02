@@ -1,4 +1,4 @@
-"""Structured logging with automatic secret redaction."""
+"""Structured logging with automatic secret redaction across messages and tracebacks."""
 
 from __future__ import annotations
 
@@ -14,21 +14,26 @@ _PATTERN_SCRUBS = (
 )
 
 
+def scrub_secrets(text: str, secrets: Iterable[str] = ()) -> str:
+    """Scrub explicit secret strings and credential patterns from rendered text."""
+    result = text
+    for secret in secrets:
+        if secret and len(secret) >= 6 and secret in result:
+            result = result.replace(secret, "[REDACTED]")
+    for pattern in _PATTERN_SCRUBS:
+        result = pattern.sub("[REDACTED]", result)
+    return result
+
+
 class SecretRedactingFilter(logging.Filter):
-    """Scrub raw secrets and credentialed URLs from all log records."""
+    """Scrub raw secrets and credentialed URLs from log record messages and args."""
 
     def __init__(self, secrets: Iterable[str] = ()) -> None:
         super().__init__()
-        self._secrets = [s for s in secrets if s and len(s) >= 6]
+        self._secrets = tuple(s for s in secrets if s and len(s) >= 6)
 
     def _scrub(self, text: str) -> str:
-        result = text
-        for secret in self._secrets:
-            if secret in result:
-                result = result.replace(secret, "[REDACTED]")
-        for pattern in _PATTERN_SCRUBS:
-            result = pattern.sub("[REDACTED]", result)
-        return result
+        return scrub_secrets(text, self._secrets)
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
@@ -46,19 +51,38 @@ class SecretRedactingFilter(logging.Filter):
         return True
 
 
+class SecretRedactingFormatter(logging.Formatter):
+    """Formatter that scrubs the entire rendered log entry including tracebacks."""
+
+    def __init__(
+        self,
+        fmt: str | None = None,
+        datefmt: str | None = None,
+        secrets: Iterable[str] = (),
+    ) -> None:
+        super().__init__(fmt=fmt, datefmt=datefmt)
+        self._secrets = tuple(s for s in secrets if s and len(s) >= 6)
+
+    def format(self, record: logging.LogRecord) -> str:
+        rendered = super().format(record)
+        return scrub_secrets(rendered, self._secrets)
+
+
 def setup_logging(level: str = "INFO", secrets: Iterable[str] = ()) -> None:
     """Configure concise stdout logging with secret redaction."""
+    secret_list = tuple(s for s in secrets if s and len(s) >= 6)
     root = logging.getLogger()
     root.handlers.clear()
 
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(
-        logging.Formatter(
+        SecretRedactingFormatter(
             fmt="%(asctime)s %(levelname)s [%(name)s] %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
+            secrets=secret_list,
         )
     )
-    handler.addFilter(SecretRedactingFilter(secrets))
+    handler.addFilter(SecretRedactingFilter(secret_list))
 
     root.addHandler(handler)
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
