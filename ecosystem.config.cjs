@@ -1,16 +1,13 @@
 // PM2 Ecosystem Config for Raspberry Pi (linux/arm64)
 // Combined memory ceiling: < 250 MB (job-worker < 145 MB, job-bot < 95 MB)
-// Stores logs inside user-owned 0700 directory ($XDG_RUNTIME_DIR/job-blow-bot on tmpfs,
-// or ~/.pm2/logs fallback) rather than world-writable /tmp.
+// Uses persistent user-owned ~/.pm2/logs (0700) so `pm2 resurrect` after reboot
+// never fails on wiped /run/user directories. Pair with `pm2-logrotate`.
 
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const logDir = process.env.XDG_RUNTIME_DIR
-  ? path.join(process.env.XDG_RUNTIME_DIR, "job-blow-bot")
-  : path.join(os.homedir(), ".pm2", "logs");
-
+const logDir = path.join(os.homedir(), ".pm2", "logs");
 fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
 
 module.exports = {

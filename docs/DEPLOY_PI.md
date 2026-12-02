@@ -23,18 +23,13 @@ free -h
 # 3. Check localhost port 8765 is free for the /scan wakeup hook
 ss -tlnp | grep 8765 || echo "Port 8765 is free"
 
-# 4. Check XDG_RUNTIME_DIR (tmpfs) for user-owned 0700 PM2 logs
-echo "Runtime log dir: ${XDG_RUNTIME_DIR:-~/.pm2/logs}"
-df -h "${XDG_RUNTIME_DIR:-$HOME}"
+# 4. Ensure pm2-logrotate is installed so ~/.pm2/logs stays tiny on the SD card
+pm2 install pm2-logrotate
+pm2 set pm2-logrotate:max_size 5M
+pm2 set pm2-logrotate:retain 2
 ```
 
 * **If port `8765` is already used** by your other bot, pick another unused port (e.g., `8766`) and set `WORKER_TRIGGER_PORT=8766` in `.env` on the Pi.
-* **If `XDG_RUNTIME_DIR` is not set** (logs fall back to `~/.pm2/logs` on SD card), install `pm2-logrotate` so logs don't fill your SD card:
-  ```bash
-  pm2 install pm2-logrotate
-  pm2 set pm2-logrotate:max_size 5M
-  pm2 set pm2-logrotate:retain 2
-  ```
 
 ---
 
@@ -48,10 +43,10 @@ command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.local/bin/env 2>/dev/null || true
 
 # Clone or copy project into its own folder
-mkdir -p ~/projects
-cd ~/projects
-git clone <your-repo-url> job-blow-bot
-cd job-blow-bot
+mkdir -p ~/job-blow-bot
+cd ~/job-blow-bot
+git clone https://github.com/sizzlorr/jb-bot.git
+cd jb-bot
 
 # Install Python 3.12 and lean core dependencies (no dev tools needed on Pi)
 uv python install 3.12
@@ -73,14 +68,14 @@ uv sync --no-dev
 Run these commands **from your Mac** inside the `job-blow-bot` project directory:
 
 ```bash
-scp .env <pi-user>@<pi-host>:~/projects/job-blow-bot/.env
-scp docs/resume.md <pi-user>@<pi-host>:~/projects/job-blow-bot/docs/resume.md
+scp .env <pi-user>@<pi-host>:~/job-blow-bot/jb-bot/.env
+scp docs/resume.md <pi-user>@<pi-host>:~/job-blow-bot/jb-bot/docs/resume.md
 ```
 
 Then back **on the Raspberry Pi**, lock down `.env` permissions and verify Neon `-pooler` is used:
 
 ```bash
-cd ~/projects/job-blow-bot
+cd ~/job-blow-bot/jb-bot
 chmod 600 .env
 grep -q -- "-pooler" .env && echo "Neon pooler URL OK" || echo "WARNING: Add -pooler to DATABASE_URL"
 ```
@@ -92,7 +87,7 @@ grep -q -- "-pooler" .env && echo "Neon pooler URL OK" || echo "WARNING: Add -po
 Before registering in PM2, verify ARM64 execution and RAM usage on the Pi itself:
 
 ```bash
-cd ~/projects/job-blow-bot
+cd ~/job-blow-bot/jb-bot
 
 # 1. Dry-run (scrapes & pre-filters only; checks ARM64 RSS)
 .venv/bin/python -m job_blow_bot.worker.main --once --dry-run
@@ -112,7 +107,7 @@ Check the output for:
 Start **only** `ecosystem.config.cjs` — PM2 appends `job-worker` and `job-bot` to your existing process list without restarting your other bot:
 
 ```bash
-cd ~/projects/job-blow-bot
+cd ~/job-blow-bot/jb-bot
 pm2 start ecosystem.config.cjs
 
 # Verify all 3 processes (existing bot + job-worker + job-bot) are online
@@ -145,7 +140,7 @@ Always target `job-bot` and `job-worker` explicitly:
 pm2 logs job-bot job-worker --lines 50
 
 # Update after editing config or pulling new code
-cd ~/projects/job-blow-bot
+cd ~/job-blow-bot/jb-bot
 git pull
 uv sync --no-dev
 pm2 restart job-bot job-worker
@@ -165,4 +160,4 @@ pm2 delete job-bot job-worker && pm2 save
 | `/scan` says `Could not reach job-worker` | `WORKER_TRIGGER_PORT` collision or `job-worker` stopped | Check `pm2 logs job-worker` and `ss -tlnp \| grep 8765`; change `WORKER_TRIGGER_PORT` in `.env` and restart both `job-worker` and `job-bot` |
 | `job-worker` restarts during JobSpy | `python-jobspy` (`pandas`/`numpy`) exceeded `145M` on Pi | Set `JOBSPY_ENABLED=false` in `.env` or reduce `jobspy.sites` / `results_wanted` in `config/profile.yaml` |
 | Neon timeout on first query | 5-minute scale-to-zero cold start | Ensure `DATABASE_URL` uses the `-pooler` host; `pool.py` automatically retries 3× with backoff |
-| Logs growing on SD card | `/tmp` is not mounted as `tmpfs` | Enable `pm2-logrotate` (`max_size 5M`, `retain 2`) as shown in Step 1 |
+| Logs growing on SD card | Missing `pm2-logrotate` | Enable `pm2-logrotate` (`max_size 5M`, `retain 2`) as shown in Step 1 |
