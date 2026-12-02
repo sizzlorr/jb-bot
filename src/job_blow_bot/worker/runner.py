@@ -301,7 +301,8 @@ async def run_scan_cycle(settings: Settings, dry_run: bool = False) -> CycleRepo
         pending_digest = await repo.get_queued_jobs(limit=profile.triage.max_alerts_per_digest)
 
         if pending_digest:
-            async with httpx.AsyncClient(timeout=20.0) as tg_client:
+            tg_transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=2)
+            async with httpx.AsyncClient(transport=tg_transport, timeout=20.0) as tg_client:
                 delivered = await send_digest_to_telegram(
                     tg_client,
                     settings.telegram_bot_token,

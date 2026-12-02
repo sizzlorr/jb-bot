@@ -70,6 +70,25 @@ async def test_send_digest_to_telegram_mocked() -> None:
     assert len(calls[0]["reply_markup"]["inline_keyboard"][0]) == 2
 
 
+@pytest.mark.asyncio
+async def test_send_digest_retries_on_connect_error() -> None:
+    jobs = [_sample_job(1)]
+    attempts = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectError("transient TLS failure", request=request)
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 888}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        delivered = await send_digest_to_telegram(client, "123:tok", 42, jobs)
+
+    assert attempts == 2
+    assert delivered[0][1] == 888
+
+
 def test_callback_validation_and_expired_ttl_entity_recovery() -> None:
     uid_hex = "0123456789abcdef0123456789abcdef"
     parsed = parse_callback_payload(f"draft:{uid_hex}:2")

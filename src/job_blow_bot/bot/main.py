@@ -31,7 +31,13 @@ async def run_bot(settings: Settings) -> None:
     await ensure_schema(pool)
     repo = JobRepository(pool)
 
-    http_client = httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=45.0, follow_redirects=True)
+    tg_transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=2)
+    http_client = httpx.AsyncClient(
+        headers=DEFAULT_HEADERS,
+        transport=tg_transport,
+        timeout=45.0,
+        follow_redirects=True,
+    )
     tg = TelegramClient(http_client, settings.telegram_bot_token)
     gemini = (
         GeminiClient(

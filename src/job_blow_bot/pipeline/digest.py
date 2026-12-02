@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 from typing import Any
@@ -174,11 +175,26 @@ async def send_digest_to_telegram(
             "disable_web_page_preview": True,
             "reply_markup": _build_digest_reply_markup(indexed_jobs),
         }
-        resp = await client.post(api_url, json=payload, timeout=20.0)
-        resp.raise_for_status()
-        data = resp.json()
-        if not data.get("ok"):
-            raise RuntimeError(f"Telegram sendMessage error: {data.get('description', 'unknown')}")
+        data: dict[str, Any] | None = None
+        for attempt, delay in enumerate((0.0, 1.5, 3.0), start=1):
+            if delay > 0:
+                await asyncio.sleep(delay)
+            try:
+                resp = await client.post(api_url, json=payload, timeout=20.0)
+                resp.raise_for_status()
+                data = resp.json()
+                break
+            except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
+                if attempt == 3:
+                    raise
+                logger.warning(
+                    "Telegram sendMessage transient error (%s), retry %d/3",
+                    type(exc).__name__,
+                    attempt,
+                )
+
+        if not data or not data.get("ok"):
+            raise RuntimeError(f"Telegram sendMessage error: {(data or {}).get('description', 'unknown')}")
         msg_id = int(data["result"]["message_id"])
         delivered.append(([j.id for _, j in indexed_jobs], msg_id))
 
