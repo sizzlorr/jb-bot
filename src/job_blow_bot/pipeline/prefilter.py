@@ -1,0 +1,239 @@
+"""Deterministic HTML cleaning and cheap pre-LLM filtering."""
+
+from __future__ import annotations
+
+import functools
+import html
+import re
+from html.parser import HTMLParser
+from urllib.parse import urlparse
+
+from job_blow_bot.config import ProfileConfig
+from job_blow_bot.models import CompanyTarget, RawJob
+
+_WHITESPACE_RE = re.compile(r"\s+")
+_SKIP_TAGS = frozenset({"script", "style", "noscript"})
+_MUTE_PATTERN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_COMPACT_RE = re.compile(r"[^a-z0-9]+")
+_ATS_SHARED_HOSTS = frozenset(
+    {
+        "jobs.ashbyhq.com",
+        "boards.greenhouse.io",
+        "job-boards.greenhouse.io",
+        "jobs.lever.co",
+        "apply.workable.com",
+    }
+)
+
+
+class _TextExtractor(HTMLParser):
+    """Streaming HTML text extractor with zero DOM tree allocation."""
+
+    def __init__(self, char_budget: int) -> None:
+        super().__init__(convert_charrefs=False)
+        self._budget = char_budget
+        self._parts: list[str] = []
+        self._total = 0
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in _SKIP_TAGS:
+            self._skip_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in _SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0 or self._total >= self._budget:
+            return
+        if data:
+            self._parts.append(data)
+            self._total += len(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if self._skip_depth == 0 and self._total < self._budget:
+            val = html.unescape(f"&{name};")
+            self._parts.append(val)
+            self._total += len(val)
+
+    def handle_charref(self, name: str) -> None:
+        if self._skip_depth == 0 and self._total < self._budget:
+            val = html.unescape(f"&#{name};")
+            self._parts.append(val)
+            self._total += len(val)
+
+    def get_text(self) -> str:
+        return " ".join(self._parts)
+
+
+def clean_html(raw: str, max_chars: int = 4000) -> str:
+    """Strip HTML tags via streaming HTMLParser, collapse whitespace, and truncate cleanly."""
+    if not raw:
+        return ""
+    unescaped = html.unescape(raw)
+    if "<" in unescaped and ">" in unescaped:
+        extractor = _TextExtractor(char_budget=max_chars + 250)
+        extractor.feed(unescaped)
+        extractor.close()
+        text = extractor.get_text()
+    else:
+        text = unescaped
+    normalized = _WHITESPACE_RE.sub(" ", text).strip()
+    if len(normalized) > max_chars:
+        return normalized[: max_chars - 3].rstrip() + "..."
+    return normalized
+
+
+@functools.lru_cache(maxsize=16)
+def _compile_patterns(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    compiled: list[re.Pattern[str]] = []
+    for pat in patterns:
+        try:
+            compiled.append(re.compile(pat, re.IGNORECASE))
+        except re.error:
+            continue
+    return tuple(compiled)
+
+
+def prefilter_job(job: RawJob, profile: ProfileConfig, clean_desc: str | None = None) -> tuple[bool, str]:
+    """Apply fast deterministic title/keyword/hard-geo filters before Gemini triage."""
+    title_lower = job.title.lower()
+
+    for kw in profile.filters.exclude_title_keywords:
+        if kw.lower() in title_lower:
+            return False, f"excluded_title:{kw}"
+
+    desc_text = clean_desc if clean_desc is not None else clean_html(
+        job.description, max_chars=profile.triage.max_description_chars
+    )
+
+    include_kws = profile.filters.include_title_keywords
+    if include_kws:
+        haystack = f"{title_lower} {desc_text[:1200].lower()}"
+        if not any(kw.lower() in haystack for kw in include_kws):
+            return False, "missing_target_keywords"
+
+    geo_text = f"{job.title} | {job.location} | {desc_text}"
+    for pattern in _compile_patterns(tuple(profile.filters.hard_geo_exclude_patterns)):
+        if pattern.search(geo_text):
+            return False, f"hard_geo_exclude:{pattern.pattern}"
+
+    return True, "passed"
+
+
+@functools.lru_cache(maxsize=32)
+def _compile_keyword_patterns(keywords: tuple[str, ...]) -> tuple[tuple[str, re.Pattern[str]], ...]:
+    compiled: list[tuple[str, re.Pattern[str]]] = []
+    for kw in keywords:
+        cleaned = kw.strip().lower()
+        if cleaned:
+            compiled.append(
+                (cleaned, re.compile(rf"(?<![a-z0-9]){re.escape(cleaned)}(?![a-z0-9])"))
+            )
+    return tuple(compiled)
+
+
+def compute_priority_score(job: RawJob, profile: ProfileConfig) -> int:
+    """Rank jobs matching priority_keywords with token boundaries in title (+3) or description (+1)."""
+    priority_kws = profile.filters.priority_keywords
+    if not priority_kws:
+        return 0
+    title_lower = job.title.lower()
+    desc_lower = job.description.lower()
+    is_n8n_employer = job.company.strip().lower() == "n8n"
+    score = 0
+    for kw_lower, pattern in _compile_keyword_patterns(tuple(priority_kws)):
+        if pattern.search(title_lower):
+            score += 3
+        elif pattern.search(desc_lower):
+            # Avoid boosting unrelated internal roles at n8n solely from company boilerplate
+            if is_n8n_employer and kw_lower in ("n8n", "workflow automation"):
+                continue
+            score += 1
+    return score
+
+
+def compact_company_key(company: str) -> str:
+    """Normalize company string to lowercase alphanumeric key (e.g. 'Eleven Labs' -> 'elevenlabs')."""
+    return _COMPACT_RE.sub("", (company or "").lower())
+
+
+def normalize_mute_pattern(raw: str) -> str | None:
+    """Normalize a company name, ATS slug, URL, or domain into a safe mute pattern."""
+    text = (raw or "").strip().lower()
+    if not text:
+        return None
+    if "://" in text:
+        parsed = urlparse(text)
+        text = parsed.hostname or ""
+    elif "/" in text:
+        text = text.split("/", 1)[0]
+    if text.startswith("www."):
+        text = text[4:]
+    text = text.strip(".")
+    if not _MUTE_PATTERN_RE.fullmatch(text):
+        return None
+    return text
+
+
+def _matches_mute(candidate: str, muted_patterns: set[str]) -> str | None:
+    cand_lower = (candidate or "").strip().lower()
+    if not cand_lower:
+        return None
+    cand_compact = compact_company_key(cand_lower)
+    for pat in muted_patterns:
+        if cand_lower == pat or (cand_compact and cand_compact == compact_company_key(pat)):
+            return pat
+    return None
+
+
+def is_company_target_muted(
+    company: CompanyTarget, muted_patterns: set[str]
+) -> bool:
+    """Return True if an ATS CompanyTarget matches any active mute pattern."""
+    if not muted_patterns:
+        return False
+    return bool(
+        _matches_mute(company.slug, muted_patterns)
+        or _matches_mute(company.display_name, muted_patterns)
+    )
+
+
+def is_job_muted(job: RawJob, muted_patterns: set[str]) -> str | None:
+    """Return matched mute pattern if job's company, ATS source, or URL/domain is muted."""
+    if not muted_patterns:
+        return None
+
+    matched = _matches_mute(job.company, muted_patterns)
+    if matched:
+        return matched
+
+    if ":" in job.source:
+        slug = job.source.split(":", 1)[1]
+        matched = _matches_mute(slug, muted_patterns)
+        if matched:
+            return matched
+
+    parsed = urlparse((job.apply_url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if host:
+        if host.startswith("www."):
+            host = host[4:]
+        for pat in muted_patterns:
+            if "." in pat:
+                if host == pat or host.endswith(f".{pat}"):
+                    return pat
+            else:
+                labels = [lbl for lbl in host.split(".") if lbl]
+                if pat in labels:
+                    return pat
+
+        if host in _ATS_SHARED_HOSTS:
+            path_parts = [p.lower() for p in parsed.path.split("/") if p]
+            if path_parts:
+                matched = _matches_mute(path_parts[0], muted_patterns)
+                if matched:
+                    return matched
+
+    return None

@@ -1,0 +1,211 @@
+"""Tests for digest formatting, callback validation, TTL entity recovery, SQL safety, and worker trigger."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+from pathlib import Path
+from uuid import UUID
+
+import httpx
+import pytest
+
+from job_blow_bot.bot.handlers import parse_callback_payload, recover_job_from_message
+from job_blow_bot.db import repository
+from job_blow_bot.models import NotifiedJob
+from job_blow_bot.pipeline.digest import format_digest_chunks, send_digest_to_telegram
+from job_blow_bot.worker.main import start_trigger_server
+
+
+def _sample_job(idx: int) -> NotifiedJob:
+    return NotifiedJob(
+        id=UUID(int=idx),
+        dedup_hash=f"hash-{idx}",
+        source="greenhouse:posthog",
+        company=f"Company <{idx}>",
+        title=f"Senior Python & AI Engineer #{idx}",
+        apply_url=f"https://boards.greenhouse.io/company/jobs/{idx}",
+        fit_score=9,
+        geo_note="Worldwide remote, B2B ok",
+        compensation="$140k-$170k",
+        tech_stack=["Python", "PostgreSQL", "FastAPI"],
+        summary="Build distributed AI systems <script>alert(1)</script>.",
+        red_flags=["Fast-paced startup"],
+    )
+
+
+def test_digest_chunking_and_html_escaping() -> None:
+    jobs = [_sample_job(i) for i in range(1, 25)]
+    chunks = format_digest_chunks(jobs, window_label="1h")
+    assert len(chunks) >= 2
+    covered_ids = set()
+    for text, items in chunks:
+        assert len(text) <= 3950
+        assert "<script>" not in text
+        assert "&lt;script&gt;" in text
+        for _, job in items:
+            covered_ids.add(job.id)
+    assert len(covered_ids) == 24
+
+
+@pytest.mark.asyncio
+async def test_send_digest_to_telegram_mocked() -> None:
+    jobs = [_sample_job(1), _sample_job(2)]
+    calls: list[dict] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        calls.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 777}})
+
+    transport = httpx.MockTransport(_handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        delivered = await send_digest_to_telegram(client, "123:tok", 42, jobs)
+
+    assert len(delivered) == 1
+    job_ids, msg_id = delivered[0]
+    assert msg_id == 777
+    assert len(job_ids) == 2
+    assert len(calls[0]["reply_markup"]["inline_keyboard"][0]) == 2
+
+
+def test_callback_validation_and_expired_ttl_entity_recovery() -> None:
+    uid_hex = "0123456789abcdef0123456789abcdef"
+    parsed = parse_callback_payload(f"draft:{uid_hex}:2")
+    assert parsed == ("draft", UUID(hex=uid_hex), 2)
+    assert parse_callback_payload("drop_table:123") is None
+    assert parse_callback_payload(f"open:{uid_hex}:999") is None
+    assert parse_callback_payload("apply:not-a-uuid") is None
+
+    text = "#1 Senior Python Engineer @ Acme\n#2 Staff AI Engineer @ PostHog"
+    msg = {
+        "message_id": 10,
+        "chat": {"id": 42, "type": "private"},
+        "text": text,
+        "entities": [
+            {
+                "type": "text_link",
+                "offset": 3,
+                "length": len("Senior Python Engineer @ Acme"),
+                "url": "https://8.8.8.8/acme",
+            },
+            {
+                "type": "text_link",
+                "offset": text.index("Staff AI Engineer @ PostHog"),
+                "length": len("Staff AI Engineer @ PostHog"),
+                "url": "https://1.1.1.1/posthog",
+            },
+        ],
+    }
+    recovered = recover_job_from_message(msg, idx=2)
+    assert recovered == ("Staff AI Engineer", "PostHog", "https://1.1.1.1/posthog")
+
+
+@pytest.mark.asyncio
+async def test_worker_trigger_server_auth() -> None:
+    wake_event = asyncio.Event()
+    server = await start_trigger_server("127.0.0.1", 0, "top-secret-hex", wake_event)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        async with httpx.AsyncClient() as client:
+            bad = await client.post(
+                f"http://127.0.0.1:{port}/trigger",
+                headers={"X-Trigger-Secret": "wrong"},
+            )
+            assert bad.status_code == 403
+            assert not wake_event.is_set()
+
+            good = await client.post(
+                f"http://127.0.0.1:{port}/trigger",
+                headers={"X-Trigger-Secret": "top-secret-hex"},
+            )
+            assert good.status_code == 202
+            assert wake_event.is_set()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def test_repository_uses_parameterized_sql_and_8h_ttl() -> None:
+    import ast
+
+    src = inspect.getsource(repository)
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in {"execute", "executemany", "fetch", "fetchrow", "fetchval"}:
+                assert node.args, "SQL call missing query argument"
+                assert isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str), (
+                    "SQL query must be a static string literal, never interpolated"
+                )
+    assert "make_interval(hours => $1)" in src
+    assert "notified_retention_hours: int = 8" in src
+    schema_sql = Path("src/job_blow_bot/db/schema.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS seen_jobs" in schema_sql
+    assert "CREATE TABLE IF NOT EXISTS jobs" in schema_sql
+    assert "CREATE TABLE IF NOT EXISTS funnel_stats" in schema_sql
+    assert "CREATE TABLE IF NOT EXISTS ats_companies" in schema_sql
+    assert "CREATE TABLE IF NOT EXISTS muted_companies" in schema_sql
+
+
+@pytest.mark.asyncio
+async def test_mute_commands_and_auto_cooldown() -> None:
+    import datetime
+    from unittest.mock import AsyncMock
+    from job_blow_bot.bot.handlers import BotDeps, handle_update
+    from job_blow_bot.bot.middleware import SingleUserAuthGuard
+    from job_blow_bot.config import Settings
+
+    uid = 999999
+    repo = AsyncMock()
+    repo.mute_company.return_value = datetime.datetime(2027, 3, 2, tzinfo=datetime.timezone.utc)
+    repo.unmute_company.return_value = True
+    repo.list_active_mutes.return_value = [
+        {"pattern": "elevenlabs", "muted_until": datetime.datetime(2027, 3, 2, tzinfo=datetime.timezone.utc), "reason": "manual"}
+    ]
+    job = _sample_job(1)
+    job.company = "ElevenLabs"
+    job.status = "applied"
+    repo.transition_job_status.return_value = (job, True)
+    repo.count_recent_applications.return_value = 2
+
+    tg = AsyncMock()
+    deps = BotDeps(
+        settings=Settings(allowed_telegram_user_id=uid),
+        repo=repo,
+        http_client=AsyncMock(),
+        tg=tg,
+        gemini=None,
+        auth=SingleUserAuthGuard(uid),
+    )
+
+    def _msg_update(text: str) -> dict:
+        return {
+            "update_id": 1,
+            "message": {"message_id": 1, "chat": {"id": uid}, "from": {"id": uid}, "text": text},
+        }
+
+    assert await handle_update(_msg_update("/mute elevenlabs 90"), deps) is True
+    repo.mute_company.assert_awaited_with("elevenlabs", days=90, reason="manual")
+
+    assert await handle_update(_msg_update("/muted"), deps) is True
+    assert "elevenlabs" in tg.send_message.call_args_list[-1].args[1]
+
+    assert await handle_update(_msg_update("/unmute elevenlabs"), deps) is True
+    repo.unmute_company.assert_awaited_with("elevenlabs")
+
+    # Simulate 2nd 'Mark Applied' triggering 90-day auto-mute
+    cb_update = {
+        "update_id": 2,
+        "callback_query": {
+            "id": "cb-apply",
+            "from": {"id": uid},
+            "message": {"message_id": 5, "chat": {"id": uid}},
+            "data": f"apply:{job.id.hex}",
+        },
+    }
+    assert await handle_update(cb_update, deps) is True
+    repo.count_recent_applications.assert_awaited_with("elevenlabs", 90)
+    assert repo.mute_company.await_count == 2
+    assert "Auto-muted" in tg.send_message.call_args_list[-1].args[1]

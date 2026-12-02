@@ -1,0 +1,201 @@
+"""Tests for multi-source ingestion adapters and fault isolation."""
+
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+import pytest
+import respx
+
+from job_blow_bot.models import CompanyTarget, RawJob
+from job_blow_bot.sources.ats import enrich_greenhouse_description, fetch_all_ats, verify_ats_board
+from job_blow_bot.sources.feeds import fetch_all_feeds
+
+
+@pytest.mark.asyncio
+async def test_ats_fetch_and_fault_isolation() -> None:
+    companies = [
+        CompanyTarget(provider="greenhouse", slug="acme"),
+        CompanyTarget(provider="lever", slug="blocked-co"),
+        CompanyTarget(provider="ashby", slug="ashby-co"),
+        CompanyTarget(provider="workable", slug="workable-co"),
+    ]
+    with respx.mock(assert_all_mocked=True) as router:
+        router.get("https://boards-api.greenhouse.io/v1/boards/acme/jobs").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "id": 1,
+                            "title": "Senior Python Engineer",
+                            "absolute_url": "https://boards.greenhouse.io/acme/jobs/1",
+                            "location": {"name": "Remote"},
+                            "updated_at": "2026-12-01",
+                        }
+                    ]
+                },
+            )
+        )
+        router.get("https://api.lever.co/v0/postings/blocked-co?mode=json").mock(
+            return_value=httpx.Response(429, text="Rate limited")
+        )
+        router.get("https://api.ashbyhq.com/posting-api/job-board/ashby-co").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "title": "AI Engineer",
+                            "jobUrl": "https://jobs.ashbyhq.com/ashby-co/2",
+                            "location": "Anywhere",
+                            "isRemote": True,
+                            "descriptionPlain": "Remote B2B",
+                        }
+                    ]
+                },
+            )
+        )
+        router.get("https://apply.workable.com/api/v1/widget/accounts/workable-co").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "title": "Backend Engineer",
+                            "url": "https://apply.workable.com/workable-co/j/ABC",
+                            "city": "Kyiv",
+                            "country": "Ukraine",
+                            "telecommuting": True,
+                            "description": "Python backend",
+                        }
+                    ]
+                },
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            outcomes = await fetch_all_ats(client, companies, asyncio.Semaphore(5))
+
+    by_source = {o.source: o for o in outcomes}
+    assert by_source["greenhouse:acme"].ok
+    assert len(by_source["greenhouse:acme"].jobs) == 1
+    assert not by_source["lever:blocked-co"].ok
+    assert "429" in (by_source["lever:blocked-co"].error or "")
+    assert by_source["ashby:ashby-co"].ok
+    assert by_source["ashby:ashby-co"].jobs[0].location == "Remote (Anywhere)"
+    assert by_source["workable:workable-co"].ok
+    assert "Remote" in by_source["workable:workable-co"].jobs[0].location
+
+
+@pytest.mark.asyncio
+async def test_verify_ats_board() -> None:
+    with respx.mock(assert_all_mocked=True) as router:
+        router.get("https://boards-api.greenhouse.io/v1/boards/validco/jobs").mock(
+            return_value=httpx.Response(200, json={"jobs": []})
+        )
+        router.get("https://boards-api.greenhouse.io/v1/boards/missingco/jobs").mock(
+            return_value=httpx.Response(404)
+        )
+        async with httpx.AsyncClient() as client:
+            ok, msg = await verify_ats_board(client, "greenhouse", "validco")
+            bad, err_msg = await verify_ats_board(client, "greenhouse", "missingco")
+    assert ok and "0 active postings" in msg
+    assert not bad and "404" in err_msg
+
+
+@pytest.mark.asyncio
+async def test_enrich_greenhouse_description() -> None:
+    job = RawJob(
+        source="greenhouse:acme",
+        company="acme",
+        title="Senior Python Engineer",
+        apply_url="https://boards.greenhouse.io/acme/jobs/1",
+        detail_url="https://boards-api.greenhouse.io/v1/boards/acme/jobs/1",
+    )
+    with respx.mock(assert_all_mocked=True) as router:
+        router.get("https://boards-api.greenhouse.io/v1/boards/acme/jobs/1").mock(
+            return_value=httpx.Response(
+                200, json={"content": "<p>Worldwide remote &amp; B2B contractor friendly</p>"}
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            await enrich_greenhouse_description(client, job, asyncio.Semaphore(2))
+    assert job.description == "Worldwide remote & B2B contractor friendly"
+
+
+@pytest.mark.asyncio
+async def test_feeds_fetch_and_fault_isolation() -> None:
+    wwr_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>CoolCo: Senior Backend Engineer</title>
+        <link>https://weworkremotely.com/remote-jobs/coolco-backend</link>
+        <region>Anywhere in the World</region>
+        <description>Python and Postgres</description>
+      </item>
+    </channel></rss>"""
+
+    with respx.mock(assert_all_mocked=True) as router:
+        router.get("https://remoteok.com/api").mock(
+            return_value=httpx.Response(
+                200,
+                json=[
+                    {"legal": "notice"},
+                    {
+                        "company": "ROK Co",
+                        "position": "Staff Python Engineer",
+                        "url": "https://remoteok.com/l/123",
+                        "location": "Worldwide",
+                        "salary_min": 120000,
+                        "salary_max": 160000,
+                    },
+                ],
+            )
+        )
+        router.get("https://weworkremotely.com/categories/remote-programming-jobs.rss").mock(
+            return_value=httpx.Response(200, text=wwr_rss)
+        )
+        router.get("https://weworkremotely.com/categories/remote-devops-sysadmin-jobs.rss").mock(
+            return_value=httpx.Response(200, text=wwr_rss)
+        )
+        router.get("https://remotive.com/api/remote-jobs?category=software-dev").mock(
+            return_value=httpx.Response(403, text="Cloudflare block")
+        )
+        router.get("https://himalayas.app/jobs/api?limit=50").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "title": "LLM Engineer",
+                            "companyName": "HimCo",
+                            "applicationLink": "https://himalayas.app/jobs/himco/llm",
+                            "locationRestrictions": [],
+                            "minSalary": 100000,
+                            "maxSalary": 140000,
+                            "currency": "USD",
+                        }
+                    ]
+                },
+            )
+        )
+
+        async with httpx.AsyncClient() as client:
+            outcomes = await fetch_all_feeds(
+                client,
+                {
+                    "remoteok": True,
+                    "weworkremotely": True,
+                    "remotive": True,
+                    "himalayas": True,
+                },
+                asyncio.Semaphore(5),
+            )
+
+    by_source = {o.source: o for o in outcomes}
+    assert by_source["remoteok"].ok and len(by_source["remoteok"].jobs) == 1
+    assert by_source["weworkremotely"].ok and len(by_source["weworkremotely"].jobs) == 1
+    assert not by_source["remotive"].ok
+    assert by_source["himalayas"].ok and len(by_source["himalayas"].jobs) == 1

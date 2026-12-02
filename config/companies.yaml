@@ -1,0 +1,21 @@
+# Public ATS company boards polled directly (zero geo-locking).
+# Verified active remote-friendly TypeScript / AI / Automation boards.
+# Add or remove slugs here, or use /add_company <provider> <slug> in Telegram.
+greenhouse:
+  - gitlab
+  - cloudflare
+  - canonical
+  - figma
+  - vercel
+
+ashby:
+  - n8n
+  - posthog
+  - linear
+  - supabase
+  - zapier
+  - langchain
+  - elevenlabs
+
+workable:
+  - toggl
