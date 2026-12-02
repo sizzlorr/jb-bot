@@ -127,6 +127,24 @@ async def test_worker_trigger_server_auth() -> None:
         await server.wait_closed()
 
 
+@pytest.mark.asyncio
+async def test_worker_trigger_fails_closed_when_secret_empty() -> None:
+    wake_event = asyncio.Event()
+    server = await start_trigger_server("127.0.0.1", 0, "", wake_event)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(
+                f"http://127.0.0.1:{port}/trigger",
+                headers={"X-Trigger-Secret": ""},
+            )
+            assert resp.status_code == 403
+            assert not wake_event.is_set()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
 def test_repository_uses_parameterized_sql_and_8h_ttl() -> None:
     import ast
 
@@ -140,6 +158,8 @@ def test_repository_uses_parameterized_sql_and_8h_ttl() -> None:
                     "SQL query must be a static string literal, never interpolated"
                 )
     assert "make_interval(hours => $1)" in src
+    assert "status = 'queued'" in src
+    assert "get_queued_jobs" in src
     assert "notified_retention_hours: int = 8" in src
     schema_sql = Path("src/job_blow_bot/db/schema.sql").read_text(encoding="utf-8")
     assert "CREATE TABLE IF NOT EXISTS seen_jobs" in schema_sql

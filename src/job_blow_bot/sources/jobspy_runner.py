@@ -34,6 +34,7 @@ def main() -> int:
     results_wanted = int(cfg.get("results_wanted", 15))
     hours_old = int(cfg.get("hours_old", 24))
     proxies = cfg.get("proxies") or None
+    site_counts: dict[str, int] = {str(s): 0 for s in sites}
 
     for site in sites:
         for region in regions:
@@ -72,11 +73,14 @@ def main() -> int:
                             "posted_at": _safe_str(record.get("date_posted")),
                         }
                         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                        site_counts[str(site)] = site_counts.get(str(site), 0) + 1
                 except Exception as exc:
                     print(
                         f"JobSpy warning [{site}/{region.get('name')}]: {type(exc).__name__}: {exc}",
                         file=sys.stderr,
                     )
+    summary = " ".join(f"{s}={cnt}" for s, cnt in site_counts.items())
+    print(f"JobSpy summary: {summary}", file=sys.stderr)
     sys.stdout.flush()
     return 0
 

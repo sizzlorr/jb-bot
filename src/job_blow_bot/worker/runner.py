@@ -290,23 +290,23 @@ async def run_scan_cycle(settings: Settings, dry_run: bool = False) -> CycleRepo
         )
 
     qualified.sort(key=lambda j: j.fit_score, reverse=True)
-    digest_batch = qualified[: profile.triage.max_alerts_per_digest]
 
-    # Step 6: Persist seen_jobs, queued jobs, send 1h Telegram digest, update notified, and run 8h TTL cleanup.
+    # Step 6: Persist seen_jobs & all qualified jobs as queued, deliver top pending digest, and clean expired rows.
     notified_count = 0
     pool = await create_db_pool(settings.database_url, min_size=0, max_size=3, connect_timeout=15.0)
     try:
         repo = JobRepository(pool)
         await repo.record_seen_jobs(seen_entries)
-        inserted_jobs = await repo.upsert_queued_jobs(digest_batch)
+        await repo.upsert_queued_jobs(qualified)
+        pending_digest = await repo.get_queued_jobs(limit=profile.triage.max_alerts_per_digest)
 
-        if inserted_jobs:
+        if pending_digest:
             async with httpx.AsyncClient(timeout=20.0) as tg_client:
                 delivered = await send_digest_to_telegram(
                     tg_client,
                     settings.telegram_bot_token,
                     settings.allowed_telegram_user_id,
-                    inserted_jobs,
+                    pending_digest,
                     window_label=f"{settings.scan_interval_minutes}m"
                     if settings.scan_interval_minutes != 60
                     else "1h",
@@ -317,7 +317,7 @@ async def run_scan_cycle(settings: Settings, dry_run: bool = False) -> CycleRepo
 
         await repo.increment_funnel_stats(
             FunnelDelta(
-                scraped=len(new_jobs),
+                scraped=pre_filtered_out + len(triaged_pairs),
                 pre_filtered=pre_filtered_out,
                 geo_rejected=geo_rejected,
                 low_score=low_score,

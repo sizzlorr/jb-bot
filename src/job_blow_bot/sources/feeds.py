@@ -12,6 +12,8 @@ from job_blow_bot.models import RawJob, SourceOutcome
 from job_blow_bot.pipeline.prefilter import clean_html
 from job_blow_bot.sources.base import run_isolated
 
+_MAX_RSS_BYTES = 2 * 1024 * 1024
+
 
 async def fetch_remoteok(client: httpx.AsyncClient, sem: asyncio.Semaphore) -> list[RawJob]:
     """Fetch remote engineering jobs from RemoteOK JSON API."""
@@ -66,6 +68,8 @@ async def fetch_wwr(client: httpx.AsyncClient, sem: asyncio.Semaphore) -> list[R
         async with sem:
             resp = await client.get(feed_url)
             resp.raise_for_status()
+            if len(resp.content) > _MAX_RSS_BYTES:
+                raise ValueError(f"RSS feed exceeded {_MAX_RSS_BYTES} byte limit ({len(resp.content)} bytes)")
             xml_text = resp.text
 
         root = ET.fromstring(xml_text)

@@ -104,3 +104,16 @@ Real RSS profiling on `aarch64` caught two major memory spikes that unit tests a
 ### Remaining Suggestions
 1. **Interactive Telegram Verification:** Start `job-bot` and test tapping `[#1 ...]` → `[📝 Draft Application]` / `[✅ Applied]` / `[🚫 Ignore]` on the 14-job digest already sitting in your Telegram chat, plus `/stats`, `/companies`, and `/scan`.
 2. **Optional `python-jobspy` on Raspberry Pi:** Once deployed to the Pi, run `uv sync --extra jobspy` if you want LinkedIn/Indeed/Glassdoor/Google Jobs multi-region scraping enabled alongside the 18 direct ATS/feed sources.
+
+## Retrospective #8 — Retrospective Hardening, Search Tuning & Cooldown Controls (2026-12-02)
+
+### What Was Implemented
+- **Queued Overflow Carry-Over & 24h Stale Sweep (`repository.py`, `runner.py`):** All qualified roles are now persisted as `'queued'` and pulled in priority order (`fit_score DESC, created_at ASC`) up to `max_alerts_per_digest` per hourly digest, preventing silent drops on busy runs or failed Telegram deliveries, with a 24h stale-queued sweep in `cleanup_expired_records()`.
+- **Fail-Closed `/trigger` Auth (`worker/main.py`):** Empty `WORKER_TRIGGER_SECRET` now returns HTTP `403` instead of accepting unauthenticated requests on loopback.
+- **Accurate `funnel_stats.scraped` (`runner.py`):** Increments `scraped` strictly by evaluated jobs (`pre_filtered_out + len(triaged_pairs)`) so jobs deferred by `max_triage_per_cycle` aren't re-counted every hour.
+- **Feed Size Guard & JobSpy Diagnostics (`feeds.py`, `jobspy_runner.py`):** Enforces a 2 MB RSS XML cap before parsing and emits a per-site summary line to stderr in JobSpy.
+- **Prior Search Tuning & Mute/Cooldown Controls:** Added `compute_priority_score` (token-boundary boost for Angular, UI/UX Developer, and hands-on n8n automation without company-name inflation), `muted_companies` Neon table, `/mute`, `/unmute`, `/muted`, and automatic 90-day mute after 2 applications per company.
+
+### Verification
+- **Pytest:** `24/24` passed in `0.20s` (including fail-closed `/trigger`, AST SQL check, oversized RSS isolation, mute matching, and priority scoring).
+- **Dry-Run:** `sources ok=18 failed=0 | scraped=2054 unique=1963 passed_prefilter=367 | Peak RSS: 108.5 MB`.

@@ -200,6 +200,21 @@ class JobRepository:
                         inserted.append(_row_to_job(row))
         return inserted
 
+    async def get_queued_jobs(self, limit: int = 15) -> list[NotifiedJob]:
+        """Fetch top pending queued jobs (including carry-over overflow from prior cycles)."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT *
+                FROM jobs
+                WHERE status = 'queued'
+                ORDER BY fit_score DESC, created_at ASC
+                LIMIT $1
+                """,
+                limit,
+            )
+        return [_row_to_job(r) for r in rows]
+
     async def mark_jobs_notified(self, job_ids: list[UUID], telegram_message_id: int) -> None:
         """Mark queued jobs as notified and store the Telegram digest message ID."""
         if not job_ids:
@@ -346,21 +361,30 @@ class JobRepository:
         }
 
     async def cleanup_expired_records(
-        self, notified_retention_hours: int = 8, seen_retention_days: int = 45
+        self,
+        notified_retention_hours: int = 8,
+        seen_retention_days: int = 45,
+        queued_retention_hours: int = 24,
     ) -> dict[str, int]:
-        """Prune expired notified/ignored jobs (default 8h TTL) and old seen_jobs."""
+        """Prune expired notified/ignored jobs (8h TTL), stale queued jobs (24h), old seen_jobs, and expired mutes."""
         async with self._pool.acquire() as conn:
             deleted_jobs = await conn.fetchval(
                 """
                 WITH deleted AS (
                     DELETE FROM jobs
-                    WHERE status IN ('notified', 'ignored')
-                      AND COALESCE(notified_at, created_at) < now() - make_interval(hours => $1)
+                    WHERE (
+                        status IN ('notified', 'ignored')
+                        AND COALESCE(notified_at, created_at) < now() - make_interval(hours => $1)
+                    ) OR (
+                        status = 'queued'
+                        AND created_at < now() - make_interval(hours => $2)
+                    )
                     RETURNING 1
                 )
                 SELECT count(*) FROM deleted
                 """,
                 notified_retention_hours,
+                queued_retention_hours,
             )
             deleted_seen = await conn.fetchval(
                 """

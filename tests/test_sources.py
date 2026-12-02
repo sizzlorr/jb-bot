@@ -199,3 +199,31 @@ async def test_feeds_fetch_and_fault_isolation() -> None:
     assert by_source["weworkremotely"].ok and len(by_source["weworkremotely"].jobs) == 1
     assert not by_source["remotive"].ok
     assert by_source["himalayas"].ok and len(by_source["himalayas"].jobs) == 1
+
+
+@pytest.mark.asyncio
+async def test_wwr_oversized_rss_is_isolated() -> None:
+    huge_payload = "x" * (2 * 1024 * 1024 + 10)
+    with respx.mock(assert_all_mocked=True) as router:
+        router.get("https://weworkremotely.com/categories/remote-programming-jobs.rss").mock(
+            return_value=httpx.Response(200, text=huge_payload)
+        )
+        router.get("https://remoteok.com/api").mock(
+            return_value=httpx.Response(200, json=[{"legal": "notice"}])
+        )
+        async with httpx.AsyncClient() as client:
+            outcomes = await fetch_all_feeds(
+                client,
+                {
+                    "remoteok": True,
+                    "weworkremotely": True,
+                    "remotive": False,
+                    "himalayas": False,
+                },
+                asyncio.Semaphore(2),
+            )
+
+    by_source = {o.source: o for o in outcomes}
+    assert by_source["remoteok"].ok
+    assert not by_source["weworkremotely"].ok
+    assert "byte limit" in (by_source["weworkremotely"].error or "")

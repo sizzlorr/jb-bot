@@ -52,3 +52,10 @@ Checklist for implementing the **Worldwide Remote Job Hunter & Telegram Co-Pilot
 - [x] Record final Retrospective #6 in `docs/RETROSPECTIVE.md`
 - [x] Live E2E verification once user populates `.env` and `docs/resume.md` (verified live Neon DB, `gemini-3.5-flash-lite` triage, Telegram digest delivery to `@jb_job_blow_bot`, idempotency, and RSS < 250 MB)
 - [x] Tailor `config/profile.yaml`, `config/companies.yaml`, and `prompts.py` to `docs/resume.md` and record Retrospective #7
+
+## Main Point 7: Retrospective Hardening & Reliability Improvements
+- [x] Persist all qualified jobs as `'queued'`, carry over overflow into the next hourly digest (`get_queued_jobs`), and sweep stale `'queued'` rows after 24h
+- [x] Fail closed (`403`) on `127.0.0.1 /trigger` when `WORKER_TRIGGER_SECRET` is empty
+- [x] Fix `funnel_stats.scraped` so deferred candidates past `max_triage_per_cycle` are not double-counted
+- [x] Add 2 MB RSS response cap in `feeds.py` and per-site JobSpy summary diagnostics in `jobspy_runner.py`
+- [x] Add unit tests, verify `pytest -v` and `--dry-run`, and record Retrospective #8 in `docs/RETROSPECTIVE.md`

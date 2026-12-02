@@ -53,7 +53,7 @@ async def start_trigger_server(
                 return
 
             provided = headers.get("x-trigger-secret", "")
-            if secret and not hmac.compare_digest(provided, secret):
+            if not secret or not hmac.compare_digest(provided, secret):
                 writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\n\r\nForbidden")
                 await writer.drain()
                 return
@@ -78,7 +78,9 @@ async def start_trigger_server(
 async def _run_daemon(settings: Settings) -> None:
     settings.require_worker_secrets()
     if not settings.worker_trigger_secret:
-        logger.warning("WORKER_TRIGGER_SECRET is empty; set a random secret in .env for /trigger.")
+        logger.warning(
+            "WORKER_TRIGGER_SECRET is empty; /trigger will reject all requests (403) until set in .env."
+        )
 
     stop_event = asyncio.Event()
     wake_event = asyncio.Event()
