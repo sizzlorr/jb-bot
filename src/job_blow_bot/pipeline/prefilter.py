@@ -24,6 +24,25 @@ _ATS_SHARED_HOSTS = frozenset(
         "apply.workable.com",
     }
 )
+_GLOBAL_OR_UKRAINE_LOC_RE = re.compile(
+    r"\b(?:worldwide|anywhere|global|international|ukraine|kyiv|emea|europe|eastern\s+europe|eet|utc\s*\+\s*[23])\b",
+    re.IGNORECASE,
+)
+_US_STATE_LOC_RE = re.compile(
+    r",\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b"
+)
+_LOCKED_COUNTRY_LOC_RE = re.compile(
+    r"\b(?:USA|U\.S\.A?\.|United\s+States|US|Canada|United\s+Kingdom|UK|England|Scotland|Ireland|Australia|New\s+Zealand|India|Singapore|Japan|South\s+Korea|Brazil|Mexico|Argentina|Colombia|LATAM|Latin\s+America|APAC|North\s+America|Americas|Germany|France|Spain|Italy|Netherlands|Sweden|Norway|Denmark|Finland|Switzerland|Austria|Belgium|Portugal|Poland|Czech(?:ia)?|Romania|Israel)\b",
+    re.IGNORECASE,
+)
+
+
+def is_geo_locked_location(location: str) -> bool:
+    """Return True if a listed location clearly restricts the role outside Ukraine/worldwide."""
+    loc = (location or "").strip()
+    if not loc or _GLOBAL_OR_UKRAINE_LOC_RE.search(loc):
+        return False
+    return bool(_US_STATE_LOC_RE.search(loc) or _LOCKED_COUNTRY_LOC_RE.search(loc))
 
 
 class _TextExtractor(HTMLParser):
@@ -103,6 +122,9 @@ def prefilter_job(job: RawJob, profile: ProfileConfig, clean_desc: str | None = 
     for kw in profile.filters.exclude_title_keywords:
         if kw.lower() in title_lower:
             return False, f"excluded_title:{kw}"
+
+    if is_geo_locked_location(job.location):
+        return False, f"geo_locked_location:{job.location}"
 
     desc_text = clean_desc if clean_desc is not None else clean_html(
         job.description, max_chars=profile.triage.max_description_chars

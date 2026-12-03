@@ -13,7 +13,11 @@ import pytest
 from job_blow_bot.bot.handlers import parse_callback_payload, recover_job_from_message
 from job_blow_bot.db import repository
 from job_blow_bot.models import NotifiedJob
-from job_blow_bot.pipeline.digest import format_digest_chunks, send_digest_to_telegram
+from job_blow_bot.pipeline.digest import (
+    format_digest_chunks,
+    send_digest_to_telegram,
+    send_text_to_telegram,
+)
 from job_blow_bot.worker.main import start_trigger_server
 
 
@@ -87,6 +91,29 @@ async def test_send_digest_retries_on_connect_error() -> None:
 
     assert attempts == 2
     assert delivered[0][1] == 888
+
+
+@pytest.mark.asyncio
+async def test_send_text_to_telegram_retries() -> None:
+    attempts = 0
+    sent_texts: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectError("transient TLS failure", request=request)
+        sent_texts.append(json.loads(request.content.decode("utf-8"))["text"])
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 999}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
+        msg_id = await send_text_to_telegram(client, "123:tok", 42, "Scan done: 0 matches.")
+
+    assert attempts == 2
+    assert msg_id == 999
+    assert sent_texts == ["Scan done: 0 matches."]
 
 
 def test_callback_validation_and_expired_ttl_entity_recovery() -> None:

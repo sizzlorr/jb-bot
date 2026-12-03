@@ -109,13 +109,17 @@ async def _run_daemon(settings: Settings) -> None:
     )
 
     interval_seconds = settings.scan_interval_minutes * 60
+    manual_trigger = False
     try:
         while not stop_event.is_set():
             async with scan_lock:
                 try:
-                    await run_scan_cycle(settings, dry_run=False)
+                    await run_scan_cycle(
+                        settings, dry_run=False, notify_if_empty=manual_trigger
+                    )
                 except Exception as exc:
                     logger.exception("Worker cycle failed unexpectedly: %s", exc)
+            manual_trigger = False
             wake_event.clear()
 
             wait_stop = asyncio.create_task(stop_event.wait())
@@ -128,6 +132,7 @@ async def _run_daemon(settings: Settings) -> None:
             for task in pending:
                 task.cancel()
             if wake_event.is_set() and not stop_event.is_set():
+                manual_trigger = True
                 logger.info("On-demand /scan trigger received; starting cycle.")
     finally:
         server.close()

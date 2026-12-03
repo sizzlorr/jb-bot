@@ -106,7 +106,6 @@ filters:
   exclude_title_keywords:
     - "intern"
     - "internship"
-    - "junior"
     - "sales"
     - "account executive"
     - "marketing"
@@ -174,6 +173,11 @@ filters:
     - "\\bauthorized\\s+to\\s+work\\s+in\\s+(?:the\\s+)?(?:US|U\\.S\\.|United\\s+States|UK|Canada|EU)\\s+without\\s+sponsorship\\b"
     - "\\bUS\\s+residents?\\s+only\\b"
     - "\\bremote\\s*[-–—:]\\s*US\\s+only\\b"
+    - "\\bremote\\s*[-–—:,]\\s*(?:USA|U\\.S\\.|US|United\\s+States|UK|Canada|Australia|LATAM)\\b"
+    - "\\b(?:US|USA|UK|Canada)\\s+remote\\b"
+    - "\\bbased\\s+in\\s+(?:the\\s+)?(?:US|U\\.S\\.|United\\s+States|UK|United\\s+Kingdom|Canada|EU|European\\s+Union)\\b"
+    - "\\b(?:US|EU)\\s+work\\s+(?:authorization|permit)\\b"
+    - "\\bUK\\s+right\\s+to\\s+work\\b"
 
 feeds:
   remoteok: true
@@ -194,13 +198,13 @@ jobspy:
     - "Remote AI Workflow Automation Engineer"
   regions:
     - name: "Worldwide"
-      location: "Remote"
-      country_indeed: "USA"
-    - name: "European Union"
-      location: "European Union"
+      location: "Worldwide"
+      country_indeed: "Poland"
+    - name: "EMEA"
+      location: "EMEA"
       country_indeed: "Germany"
-    - name: "United States"
-      location: "Remote, United States"
-      country_indeed: "USA"
+    - name: "Ukraine"
+      location: "Ukraine"
+      country_indeed: "Ukraine"
   results_wanted: 15
   hours_old: 24

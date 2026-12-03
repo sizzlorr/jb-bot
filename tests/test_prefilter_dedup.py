@@ -9,6 +9,7 @@ from job_blow_bot.pipeline.prefilter import (
     clean_html,
     compute_priority_score,
     is_company_target_muted,
+    is_geo_locked_location,
     is_job_muted,
     normalize_mute_pattern,
     prefilter_job,
@@ -198,3 +199,41 @@ def test_mute_normalization_and_matching() -> None:
     assert is_job_muted(j_feed, mutes) == "elevenlabs"
     assert is_job_muted(j_domain, mutes) == "acme.io"
     assert is_job_muted(j_ok, mutes) is None
+
+
+def test_geo_locked_location_prefilter() -> None:
+    for blocked in (
+        "Remote, USA",
+        "Remote - US",
+        "Austin, TX",
+        "San Francisco, CA, US",
+        "London, UK",
+        "Toronto, Canada",
+        "Berlin, Germany",
+        "LATAM",
+    ):
+        assert is_geo_locked_location(blocked) is True, blocked
+
+    for allowed in (
+        "Remote",
+        "Worldwide",
+        "Anywhere",
+        "EMEA",
+        "Remote (Europe)",
+        "Kyiv, Ukraine",
+        "Remote - US / Europe",
+        "",
+    ):
+        assert is_geo_locked_location(allowed) is False, allowed
+
+    profile = ProfileConfig(filters={"include_title_keywords": ["angular"]})
+    us_job = RawJob(
+        source="jobspy:indeed",
+        company="USCo",
+        title="Senior Angular Developer",
+        apply_url="https://example.com/1",
+        location="Remote, USA",
+        description="Angular frontend",
+    )
+    ok, reason = prefilter_job(us_job, profile)
+    assert not ok and "geo_locked_location" in reason

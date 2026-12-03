@@ -16,7 +16,7 @@ from job_blow_bot.llm.gemini import GeminiClient
 from job_blow_bot.llm.triage import triage_jobs
 from job_blow_bot.models import CompanyTarget, FunnelDelta, NotifiedJob, RawJob, SourceOutcome
 from job_blow_bot.pipeline.dedup import deduplicate_batch
-from job_blow_bot.pipeline.digest import send_digest_to_telegram
+from job_blow_bot.pipeline.digest import send_digest_to_telegram, send_text_to_telegram
 from job_blow_bot.pipeline.prefilter import (
     compute_priority_score,
     is_company_target_muted,
@@ -80,7 +80,9 @@ async def _collect_sources(
     return all_outcomes, all_jobs
 
 
-async def run_scan_cycle(settings: Settings, dry_run: bool = False) -> CycleReport:
+async def run_scan_cycle(
+    settings: Settings, dry_run: bool = False, notify_if_empty: bool = False
+) -> CycleReport:
     """Execute one complete ingestion -> dedup -> prefilter -> triage -> digest -> cleanup cycle."""
     profile = load_profile_config(settings.profile_config_path)
     yaml_companies = load_companies_config(settings.companies_config_path)
@@ -208,6 +210,7 @@ async def run_scan_cycle(settings: Settings, dry_run: bool = False) -> CycleRepo
         )
     )
     triage_cap = profile.triage.max_triage_per_cycle
+    deferred_count = max(0, len(passed_jobs) - triage_cap)
     if len(passed_jobs) > triage_cap:
         logger.info(
             "Capping Gemini triage this cycle to %d/%d candidates (remainder deferred to next cycle).",
@@ -315,6 +318,24 @@ async def run_scan_cycle(settings: Settings, dry_run: bool = False) -> CycleRepo
             for job_ids, msg_id in delivered:
                 await repo.mark_jobs_notified(job_ids, msg_id)
                 notified_count += len(job_ids)
+        elif notify_if_empty:
+            tg_transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=2)
+            summary_msg = (
+                f"✅ Scan complete: {sources_ok}/{sources_ok + sources_failed} sources · "
+                f"{len(triaged_pairs)} triaged · {geo_rejected} geo-rejected · "
+                f"{low_score} low-score · 0 new Ukraine-eligible matches."
+            )
+            if deferred_count > 0:
+                summary_msg += f" ({deferred_count} remaining queued for next cycle.)"
+            if quota_exhausted:
+                summary_msg += " ⚠️ Gemini daily quota reached."
+            async with httpx.AsyncClient(transport=tg_transport, timeout=20.0) as tg_client:
+                await send_text_to_telegram(
+                    tg_client,
+                    settings.telegram_bot_token,
+                    settings.allowed_telegram_user_id,
+                    summary_msg,
+                )
 
         await repo.increment_funnel_stats(
             FunnelDelta(
