@@ -237,3 +237,32 @@ def test_geo_locked_location_prefilter() -> None:
     )
     ok, reason = prefilter_job(us_job, profile)
     assert not ok and "geo_locked_location" in reason
+
+
+def test_html_css_coder_and_ui_ux_engineer_matching() -> None:
+    profile = ProfileConfig(
+        filters={
+            "include_title_keywords": ["html/css", "html coder", "ui/ux engineer"],
+            "priority_keywords": ["html/css", "html coder", "ui/ux engineer"],
+        }
+    )
+    html_job = RawJob(
+        source="remoteok",
+        company="WebAgency",
+        title="Senior HTML/CSS Coder",
+        apply_url="https://example.com/html",
+        location="Worldwide",
+        description="Semantic HTML5, SCSS, responsive email & landing pages. $60k-$75k.",
+    )
+    ui_ux_eng = RawJob(
+        source="remotive",
+        company="SaaSCo",
+        title="Senior UI/UX Engineer",
+        apply_url="https://example.com/uiux-eng",
+        location="EMEA",
+        description="Build design systems and frontend UI components.",
+    )
+    assert prefilter_job(html_job, profile)[0] is True
+    assert prefilter_job(ui_ux_eng, profile)[0] is True
+    assert compute_priority_score(html_job, profile) >= 3
+    assert compute_priority_score(ui_ux_eng, profile) >= 3

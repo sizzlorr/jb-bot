@@ -7,8 +7,9 @@ candidate:
   summary: "8+ years building scalable full-stack TypeScript/Angular/React/Node.js web apps, Chrome extensions, Python/FastAPI & .NET services, production AI/LLM integrations (LangGraph, Hybrid RAG, MCP, Gemini/Claude/OpenAI APIs, local/sovereign AI), and workflow/browser automation (n8n, Playwright/CDP, CRM/ERP integrations, Telegram bots)."
   preferred_focus:
     - "Angular (TypeScript, RxJS, NgRx, Signals) frontend or full-stack development"
-    - "UI/UX Developer / UX Engineer / Design Engineer / Frontend UI Engineering (Angular, React, TypeScript, SCSS/Tailwind, component libraries)"
+    - "UI/UX Engineer / UI/UX Developer / UX Engineer / Design Engineer / Frontend UI Engineering (Angular, React, TypeScript, SCSS/Tailwind, component libraries)"
     - "Hands-on n8n & AI workflow automation (building n8n automations, LLM integrations, CRM/API pipelines as part of the work — not merely unrelated roles at n8n the company)"
+    - "HTML/CSS Coder / HTML Developer / Markup Developer / Email & Web UI Coder"
   core_skills:
     - "TypeScript"
     - "Angular (RxJS, NgRx, Signals)"
@@ -60,6 +61,12 @@ filters:
     - "ai workflow"
     - "chrome extension"
     - "playwright"
+    - "html/css"
+    - "html coder"
+    - "html developer"
+    - "markup developer"
+    - "css developer"
+    - "email developer"
   include_title_keywords:
     - "angular"
     - "angular developer"
@@ -72,6 +79,12 @@ filters:
     - "ux engineer"
     - "ui engineer"
     - "design engineer"
+    - "html/css"
+    - "html coder"
+    - "html developer"
+    - "markup developer"
+    - "css developer"
+    - "email developer"
     - "n8n"
     - "n8n developer"
     - "n8n automation"
@@ -193,9 +206,9 @@ jobspy:
     - "google"
   search_terms:
     - "Remote Angular Developer"
-    - "Remote UI UX Developer TypeScript"
+    - "Remote UI UX Engineer"
     - "Remote n8n Automation Engineer"
-    - "Remote AI Workflow Automation Engineer"
+    - "Remote HTML CSS Developer"
   regions:
     - name: "Worldwide"
       location: "Worldwide"

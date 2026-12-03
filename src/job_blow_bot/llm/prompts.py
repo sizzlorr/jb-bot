@@ -74,10 +74,11 @@ def build_triage_prompt(
         "2. Set geo_eligible=true only if truly worldwide remote, EMEA/Europe-timezone remote without EU work permit "
         "requirements, or explicitly open to B2B contractors in Ukraine/Eastern Europe.\n"
         "3. Score fit_score 1-10 based on alignment with the candidate's Preferred Focus, Core Skills, and Headline: "
-        "strongly favor (8-10) roles involving Angular, UI/UX Developer / UX Engineer / Design Engineer, or building "
-        "n8n / AI workflow automations as part of the job. Do NOT inflate fit_score merely because the employer is "
-        "named 'n8n' — only give an n8n bonus when building n8n workflows/automations is part of the actual job "
-        "responsibilities. (Score <= 4 if it primarily demands Avoid Specialties.) Keep summary <= 2 sentences."
+        "strongly favor (8-10) roles involving Angular, UI/UX Engineer / UI/UX Developer / Design Engineer, "
+        "building n8n / AI workflow automations as part of the job, or HTML/CSS Coder / HTML Developer / Markup Developer "
+        "roles. Do NOT inflate fit_score merely because the employer is named 'n8n' — only give an n8n bonus when "
+        "building n8n workflows/automations is part of the actual job responsibilities. "
+        "(Score <= 4 if it primarily demands Avoid Specialties.) Keep summary <= 2 sentences."
     )
     user = (
         "Evaluate the following job posting and return JSON matching the schema.\n"
