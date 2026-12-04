@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 import pytest
 import respx
 
+from job_blow_bot.config import JobSpyConfig
 from job_blow_bot.models import CompanyTarget, RawJob
 from job_blow_bot.sources.ats import enrich_greenhouse_description, fetch_all_ats, verify_ats_board
 from job_blow_bot.sources.feeds import fetch_all_feeds
+from job_blow_bot.sources.jobspy_adapter import fetch_jobspy_isolated
 
 
 @pytest.mark.asyncio
@@ -267,3 +270,69 @@ def test_jobspy_subprocess_env_strips_secrets(monkeypatch: pytest.MonkeyPatch) -
     assert "TELEGRAM_BOT_TOKEN" not in env
     assert "GEMINI_API_KEY" not in env
     assert "WORKER_TRIGGER_SECRET" not in env
+
+
+@pytest.mark.asyncio
+async def test_jobspy_timeout_salvages_partial_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout_reader = asyncio.StreamReader()
+    stderr_reader = asyncio.StreamReader()
+
+    job_line = json.dumps(
+        {
+            "source": "jobspy:linkedin:Worldwide",
+            "company": "GlobalCo",
+            "title": "Senior Angular Developer",
+            "apply_url": "https://example.com/jobs/angular-1",
+            "location": "Worldwide",
+            "description": "<p>B2B contractor welcome.</p>",
+            "compensation": "",
+            "posted_at": "2026-12-04",
+        }
+    ).encode("utf-8") + b"\n"
+    stdout_reader.feed_data(job_line)
+
+    class _FakeStdin:
+        def write(self, data: bytes) -> None:
+            pass
+
+        async def drain(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class _FakeProcess:
+        def __init__(self) -> None:
+            self.stdin = _FakeStdin()
+            self.stdout = stdout_reader
+            self.stderr = stderr_reader
+            self.returncode: int | None = None
+            self._done = asyncio.Event()
+            self.killed = False
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = -9
+            stdout_reader.feed_eof()
+            stderr_reader.feed_eof()
+            self._done.set()
+
+        async def wait(self) -> int:
+            await self._done.wait()
+            return self.returncode if self.returncode is not None else 0
+
+    fake_proc = _FakeProcess()
+
+    async def _fake_create_subprocess_exec(*args, **kwargs):
+        return fake_proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_create_subprocess_exec)
+
+    cfg = JobSpyConfig(sites=["linkedin"], search_terms=["Angular Developer Worldwide"])
+    outcome = await fetch_jobspy_isolated(cfg, timeout_seconds=0.05)
+
+    assert fake_proc.killed is True
+    assert outcome.ok is True
+    assert len(outcome.jobs) == 1
+    assert outcome.jobs[0].title == "Senior Angular Developer"
+    assert outcome.jobs[0].company == "GlobalCo"

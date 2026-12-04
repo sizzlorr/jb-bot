@@ -114,7 +114,7 @@ class Settings(BaseSettings):
     resume_path: Path = Path("docs/resume.md")
 
     jobspy_enabled: bool = True
-    jobspy_timeout_seconds: int = Field(default=120, ge=15, le=600)
+    jobspy_timeout_seconds: int = Field(default=180, ge=15, le=600)
     jobspy_proxies: str = ""
 
     log_level: str = "INFO"

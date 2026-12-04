@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -31,9 +32,30 @@ def _safe_subprocess_env() -> dict[str, str]:
     return {k: os.environ[k] for k in _SAFE_SUBPROCESS_ENV_KEYS if k in os.environ}
 
 
+def _parse_jobspy_line(line: str) -> RawJob | None:
+    """Parse a single JSONL line emitted by jobspy_runner into a RawJob."""
+    stripped = line.strip()
+    if not stripped:
+        return None
+    try:
+        item = json.loads(stripped)
+        return RawJob(
+            source=item["source"],
+            company=item["company"],
+            title=item["title"],
+            apply_url=item["apply_url"],
+            location=item.get("location", ""),
+            description=clean_html(item.get("description", ""), max_chars=4000),
+            compensation=item.get("compensation", ""),
+            posted_at=item.get("posted_at", ""),
+        )
+    except Exception:
+        return None
+
+
 async def fetch_jobspy_isolated(
     cfg: JobSpyConfig,
-    timeout_seconds: int = 120,
+    timeout_seconds: int = 180,
     proxies: list[str] | None = None,
 ) -> SourceOutcome:
     """Run python-jobspy in a bounded subprocess and release its RAM immediately."""
@@ -59,48 +81,73 @@ async def fetch_jobspy_isolated(
         env=_safe_subprocess_env(),
     )
 
+    jobs: list[RawJob] = []
+    stderr_lines: list[str] = []
+
+    async def _read_stdout() -> None:
+        if proc.stdout is None:
+            return
+        while line := await proc.stdout.readline():
+            job = _parse_jobspy_line(line.decode("utf-8", errors="replace"))
+            if job is not None:
+                jobs.append(job)
+
+    async def _read_stderr() -> None:
+        if proc.stderr is None:
+            return
+        while line := await proc.stderr.readline():
+            text = line.decode("utf-8", errors="replace").strip()
+            if text:
+                stderr_lines.append(text)
+
+    stdout_task = asyncio.create_task(_read_stdout())
+    stderr_task = asyncio.create_task(_read_stderr())
+
     try:
-        stdout_bytes, stderr_bytes = await asyncio.wait_for(
-            proc.communicate(input=json.dumps(payload).encode("utf-8")),
+        if proc.stdin is not None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                proc.stdin.write(json.dumps(payload).encode("utf-8"))
+                await proc.stdin.drain()
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                proc.stdin.close()
+
+        await asyncio.wait_for(
+            asyncio.gather(stdout_task, stderr_task, proc.wait()),
             timeout=timeout_seconds,
         )
     except asyncio.TimeoutError:
-        proc.kill()
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
         await proc.wait()
+        for task in (stdout_task, stderr_task):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        for line in stderr_lines:
+            logger.warning("%s", line)
+        if jobs:
+            logger.warning(
+                "JobSpy subprocess timed out after %ds; salvaged %d partial job(s).",
+                timeout_seconds,
+                len(jobs),
+            )
+            return SourceOutcome(source="jobspy", jobs=jobs)
         msg = f"JobSpy subprocess timed out after {timeout_seconds}s"
         logger.warning(msg)
         return SourceOutcome(source="jobspy", jobs=[], error=msg)
     except Exception as exc:
-        proc.kill()
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
         await proc.wait()
+        for task in (stdout_task, stderr_task):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         logger.warning("JobSpy subprocess error: %s", exc)
         return SourceOutcome(source="jobspy", jobs=[], error=str(exc))
 
-    if stderr_bytes:
-        for line in stderr_bytes.decode("utf-8", errors="replace").splitlines():
-            if line.strip():
-                logger.warning("%s", line.strip())
-
-    jobs: list[RawJob] = []
-    for line in stdout_bytes.decode("utf-8", errors="replace").splitlines():
-        if not line.strip():
-            continue
-        try:
-            item = json.loads(line)
-            jobs.append(
-                RawJob(
-                    source=item["source"],
-                    company=item["company"],
-                    title=item["title"],
-                    apply_url=item["apply_url"],
-                    location=item.get("location", ""),
-                    description=clean_html(item.get("description", ""), max_chars=4000),
-                    compensation=item.get("compensation", ""),
-                    posted_at=item.get("posted_at", ""),
-                )
-            )
-        except Exception:
-            continue
+    for line in stderr_lines:
+        logger.warning("%s", line)
 
     if proc.returncode != 0 and not jobs:
         return SourceOutcome(

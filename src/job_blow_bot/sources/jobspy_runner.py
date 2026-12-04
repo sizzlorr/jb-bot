@@ -73,6 +73,7 @@ def main() -> int:
                             "posted_at": _safe_str(record.get("date_posted")),
                         }
                         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                        sys.stdout.flush()
                         site_counts[str(site)] = site_counts.get(str(site), 0) + 1
                 except Exception as exc:
                     print(

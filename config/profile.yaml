@@ -3,7 +3,7 @@ candidate:
   location: "Kyiv, Ukraine"
   timezone: "EET (UTC+2 / UTC+3)"
   employment_type: "B2B / independent contractor"
-  work_authorization: "No US or EU residency or work visa/permit; requires truly worldwide remote or contractor-friendly EMEA/Ukraine remote"
+  work_authorization: "No US or EU residency or work visa/permit; open to worldwide remote, international B2B/independent contractor roles, or EMEA/Europe remote without EU work permit requirements"
   summary: "8+ years building scalable full-stack TypeScript/Angular/React/Node.js web apps, Chrome extensions, Python/FastAPI & .NET services, production AI/LLM integrations (LangGraph, Hybrid RAG, MCP, Gemini/Claude/OpenAI APIs, local/sovereign AI), and workflow/browser automation (n8n, Playwright/CDP, CRM/ERP integrations, Telegram bots)."
   preferred_focus:
     - "Angular (TypeScript, RxJS, NgRx, Signals) frontend or full-stack development"
@@ -185,12 +185,12 @@ filters:
     - "\\bon-?site\\s+only\\b"
     - "\\bauthorized\\s+to\\s+work\\s+in\\s+(?:the\\s+)?(?:US|U\\.S\\.|United\\s+States|UK|Canada|EU)\\s+without\\s+sponsorship\\b"
     - "\\bUS\\s+residents?\\s+only\\b"
-    - "\\bremote\\s*[-–—:]\\s*US\\s+only\\b"
-    - "\\bremote\\s*[-–—:,]\\s*(?:USA|U\\.S\\.|US|United\\s+States|UK|Canada|Australia|LATAM)\\b"
-    - "\\b(?:US|USA|UK|Canada)\\s+remote\\b"
-    - "\\bbased\\s+in\\s+(?:the\\s+)?(?:US|U\\.S\\.|United\\s+States|UK|United\\s+Kingdom|Canada|EU|European\\s+Union)\\b"
-    - "\\b(?:US|EU)\\s+work\\s+(?:authorization|permit)\\b"
+    - "\\bremote\\s*[-–—:,]\\s*(?:USA|U\\.S\\.|US|United\\s+States|UK|Canada|Australia|LATAM)\\s+only\\b"
+    - "\\b(?:US|USA|UK|Canada)\\s+remote\\s+only\\b"
+    - "\\b(?:must\\s+be|need\\s+to\\s+be|candidates?\\s+must\\s+be|applicants?\\s+must\\s+be)\\s+(?:located|based)\\s+in\\s+(?:the\\s+)?(?:US|U\\.S\\.|United\\s+States|UK|United\\s+Kingdom|Canada|EU|European\\s+Union)\\b"
+    - "\\b(?:(?:valid|require[sd]?|must\\s+have)\\s+(?:US|U\\.S\\.|EU)\\s+work\\s+(?:authorization|permit)|(?<!\\bno )(?<!\\bwithout )(?:US|U\\.S\\.|EU)\\s+work\\s+(?:authorization|permit)\\s+(?:is\\s+)?required)\\b"
     - "\\bUK\\s+right\\s+to\\s+work\\b"
+    - "\\bno\\s+(?:c2c|contractors?)\\b"
 
 feeds:
   remoteok: true
@@ -205,19 +205,18 @@ jobspy:
     - "glassdoor"
     - "google"
   search_terms:
-    - "Remote Angular Developer"
-    - "Remote UI UX Engineer"
-    - "Remote n8n Automation Engineer"
-    - "Remote HTML CSS Developer"
+    - "Angular Developer Worldwide"
+    - "Angular Developer Contractor"
+    - "UI UX Engineer Worldwide"
+    - "Frontend UI Contractor"
+    - "n8n Automation Engineer"
+    - "HTML CSS Developer Remote"
   regions:
     - name: "Worldwide"
-      location: "Worldwide"
+      location: "Remote"
+      country_indeed: "USA"
+    - name: "Europe"
+      location: "Europe"
       country_indeed: "Poland"
-    - name: "EMEA"
-      location: "EMEA"
-      country_indeed: "Germany"
-    - name: "Ukraine"
-      location: "Ukraine"
-      country_indeed: "Ukraine"
   results_wanted: 15
-  hours_old: 24
+  hours_old: 72

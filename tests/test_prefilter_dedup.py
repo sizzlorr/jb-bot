@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from job_blow_bot.config import ProfileConfig
+from pathlib import Path
+
+from job_blow_bot.config import ProfileConfig, load_profile_config
 from job_blow_bot.models import CompanyTarget, RawJob
 from job_blow_bot.pipeline.dedup import canonicalize_url, deduplicate_batch, normalize_text
 from job_blow_bot.pipeline.prefilter import (
     clean_html,
     compute_priority_score,
+    compute_remote_openness_score,
     is_company_target_muted,
     is_geo_locked_location,
     is_job_muted,
@@ -266,3 +269,115 @@ def test_html_css_coder_and_ui_ux_engineer_matching() -> None:
     assert prefilter_job(ui_ux_eng, profile)[0] is True
     assert compute_priority_score(html_job, profile) >= 3
     assert compute_priority_score(ui_ux_eng, profile) >= 3
+
+
+def test_real_profile_config_worldwide_and_contractor_filtering() -> None:
+    profile = load_profile_config(Path("config/profile.yaml"))
+    assert all(
+        "ukraine" not in r.name.lower() and "ukraine" not in r.location.lower()
+        for r in profile.jobspy.regions
+    )
+
+    us_hq_global = RawJob(
+        source="remoteok",
+        company="GlobalStartup",
+        title="Senior Angular Developer",
+        apply_url="https://example.com/global-angular",
+        location="Worldwide",
+        description="We are a startup based in the US hiring globally for a Senior Angular Developer.",
+    )
+    assert prefilter_job(us_hq_global, profile)[0] is True
+
+    multi_region = RawJob(
+        source="weworkremotely",
+        company="DualCo",
+        title="Angular Frontend Engineer",
+        apply_url="https://example.com/us-eu",
+        location="Remote - US / Europe",
+        description="Build Angular and TypeScript apps. No US work authorization required.",
+    )
+    assert prefilter_job(multi_region, profile)[0] is True
+
+    for blocked_desc in (
+        "Angular role. Candidates must be based in the US.",
+        "Angular role. Remote - US only.",
+        "Angular role. W-2 only.",
+        "Angular role. No contractors.",
+    ):
+        blocked = RawJob(
+            source="jobspy:indeed",
+            company="BlockedCo",
+            title="Senior Angular Developer",
+            apply_url="https://example.com/blocked",
+            location="Remote",
+            description=blocked_desc,
+        )
+        ok, reason = prefilter_job(blocked, profile)
+        assert not ok and "hard_geo_exclude" in reason, blocked_desc
+
+
+def test_prefilter_rescues_hq_location_with_worldwide_or_contractor_signal() -> None:
+    profile = ProfileConfig(filters={"include_title_keywords": ["angular", "ui/ux"]})
+
+    hq_worldwide = RawJob(
+        source="ashby:co",
+        company="UKCo",
+        title="Senior Angular Developer",
+        apply_url="https://example.com/uk-worldwide",
+        location="London, UK",
+        description="This is a remote worldwide role open to international engineers.",
+    )
+    assert prefilter_job(hq_worldwide, profile)[0] is True
+
+    hq_b2b = RawJob(
+        source="ashby:co",
+        company="UKCo",
+        title="Senior UI/UX Engineer",
+        apply_url="https://example.com/uk-deel",
+        location="London, UK",
+        description="Full-time B2B contract via Deel for senior frontend UI engineers.",
+    )
+    assert prefilter_job(hq_b2b, profile)[0] is True
+
+    plain_us = RawJob(
+        source="jobspy:indeed",
+        company="USCo",
+        title="Senior Angular Developer",
+        apply_url="https://example.com/us-plain",
+        location="Remote, USA",
+        description="Angular frontend development.",
+    )
+    ok, reason = prefilter_job(plain_us, profile)
+    assert not ok and "geo_locked_location" in reason
+
+
+def test_compute_remote_openness_score_ranking() -> None:
+    worldwide_contractor = RawJob(
+        source="remoteok",
+        company="OpenCo",
+        title="Angular Developer",
+        apply_url="https://example.com/1",
+        location="Worldwide",
+        description="Independent contractor B2B role, work from anywhere.",
+    )
+    europe_only = RawJob(
+        source="remotive",
+        company="EuroCo",
+        title="Angular Developer",
+        apply_url="https://example.com/2",
+        location="EMEA",
+        description="Remote within Europe timezone.",
+    )
+    generic_remote = RawJob(
+        source="ashby:co",
+        company="PlainCo",
+        title="Angular Developer",
+        apply_url="https://example.com/3",
+        location="Remote",
+        description="Build modern web applications.",
+    )
+    assert (
+        compute_remote_openness_score(worldwide_contractor)
+        > compute_remote_openness_score(europe_only)
+        > compute_remote_openness_score(generic_remote)
+    )

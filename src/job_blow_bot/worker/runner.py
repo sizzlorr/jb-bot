@@ -19,6 +19,7 @@ from job_blow_bot.pipeline.dedup import deduplicate_batch
 from job_blow_bot.pipeline.digest import send_digest_to_telegram, send_text_to_telegram
 from job_blow_bot.pipeline.prefilter import (
     compute_priority_score,
+    compute_remote_openness_score,
     is_company_target_muted,
     is_job_muted,
     normalize_mute_pattern,
@@ -206,6 +207,7 @@ async def run_scan_cycle(
     passed_jobs.sort(
         key=lambda j: (
             -compute_priority_score(j, profile),
+            -compute_remote_openness_score(j),
             0 if j.source.startswith(ats_prefixes) else 1,
         )
     )
@@ -323,7 +325,7 @@ async def run_scan_cycle(
             summary_msg = (
                 f"✅ Scan complete: {sources_ok}/{sources_ok + sources_failed} sources · "
                 f"{len(triaged_pairs)} triaged · {geo_rejected} geo-rejected · "
-                f"{low_score} low-score · 0 new Ukraine-eligible matches."
+                f"{low_score} low-score · 0 new remote/contractor-eligible matches."
             )
             if deferred_count > 0:
                 summary_msg += f" ({deferred_count} remaining queued for next cycle.)"

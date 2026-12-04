@@ -25,7 +25,23 @@ _ATS_SHARED_HOSTS = frozenset(
     }
 )
 _GLOBAL_OR_UKRAINE_LOC_RE = re.compile(
-    r"\b(?:worldwide|anywhere|global|international|ukraine|kyiv|emea|europe|eastern\s+europe|eet|utc\s*\+\s*[23])\b",
+    r"\b(?:worldwide|anywhere|global|international|ukraine|kyiv|emea|europe|eastern\s+europe|cee|central\s+europe|eet|utc\s*\+\s*[23]|work\s+from\s+anywhere|wfa|remote\s+anywhere)\b",
+    re.IGNORECASE,
+)
+_WORLDWIDE_OR_CONTRACTOR_SIGNAL_RE = re.compile(
+    r"\b(?:remote\s+(?:worldwide|anywhere|globally|internationally)|(?:worldwide|anywhere|global|international)\s+remote|work\s+from\s+anywhere|hire\s+(?:globally|worldwide|internationally)|globally\s+distributed|open\s+to\s+(?:worldwide|global|international|emea|europe|ukraine)|b2b\s+contract(?:or)?|independent\s+contractor|international\s+contractor|contractor\s+agreement|deel|oyster\s*hr|employer\s+of\s+record)\b",
+    re.IGNORECASE,
+)
+_OPENNESS_WORLDWIDE_RE = re.compile(
+    r"\b(?:worldwide|anywhere|work\s+from\s+anywhere|global\s+remote|international\s+remote|hire\s+globally)\b",
+    re.IGNORECASE,
+)
+_OPENNESS_CONTRACTOR_RE = re.compile(
+    r"\b(?:b2b|independent\s+contractor|contractor|freelance|deel|employer\s+of\s+record)\b",
+    re.IGNORECASE,
+)
+_OPENNESS_EUROPE_RE = re.compile(
+    r"\b(?:emea|europe|eastern\s+europe|cee|eet|utc\s*\+\s*[23])\b",
     re.IGNORECASE,
 )
 _US_STATE_LOC_RE = re.compile(
@@ -123,12 +139,13 @@ def prefilter_job(job: RawJob, profile: ProfileConfig, clean_desc: str | None = 
         if kw.lower() in title_lower:
             return False, f"excluded_title:{kw}"
 
-    if is_geo_locked_location(job.location):
-        return False, f"geo_locked_location:{job.location}"
-
     desc_text = clean_desc if clean_desc is not None else clean_html(
         job.description, max_chars=profile.triage.max_description_chars
     )
+
+    if is_geo_locked_location(job.location):
+        if not _WORLDWIDE_OR_CONTRACTOR_SIGNAL_RE.search(f"{job.title} | {desc_text}"):
+            return False, f"geo_locked_location:{job.location}"
 
     include_kws = profile.filters.include_title_keywords
     if include_kws:
@@ -173,6 +190,19 @@ def compute_priority_score(job: RawJob, profile: ProfileConfig) -> int:
             if is_n8n_employer and kw_lower in ("n8n", "workflow automation"):
                 continue
             score += 1
+    return score
+
+
+def compute_remote_openness_score(job: RawJob) -> int:
+    """Rank jobs mentioning worldwide remote (+2), contractor/B2B (+2), or Europe/EMEA (+1)."""
+    text = f"{job.location} | {job.title} | {job.description[:2000]}"
+    score = 0
+    if _OPENNESS_WORLDWIDE_RE.search(text):
+        score += 2
+    if _OPENNESS_CONTRACTOR_RE.search(text):
+        score += 2
+    if _OPENNESS_EUROPE_RE.search(text):
+        score += 1
     return score
 
 
