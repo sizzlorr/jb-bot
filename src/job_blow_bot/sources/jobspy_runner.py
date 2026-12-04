@@ -7,8 +7,13 @@ completely released back to the OS before Gemini triage runs.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from typing import Any
+
+_LINKEDIN_JOB_ID_RE = re.compile(
+    r"linkedin\.com/jobs/view/(?:[^/?#]*-)?(\d+)", re.IGNORECASE
+)
 
 
 def _safe_str(val: Any) -> str:
@@ -16,6 +21,31 @@ def _safe_str(val: Any) -> str:
         return ""
     text = str(val)
     return "" if text.lower() == "nan" else text.strip()
+
+
+def _parse_is_remote(val: Any) -> bool | None:
+    """Parse JobSpy is_remote flag handling bool, numpy.bool_, None, and NaN."""
+    if val is None:
+        return None
+    text = str(val).strip().lower()
+    if text == "true":
+        return True
+    if text == "false":
+        return False
+    return None
+
+
+def _extract_linkedin_detail_url(site: str, *urls: str) -> str:
+    """Return LinkedIn public guest jobPosting endpoint URL when a LinkedIn job ID is present."""
+    if site != "linkedin":
+        return ""
+    for url in urls:
+        if not url:
+            continue
+        match = _LINKEDIN_JOB_ID_RE.search(url)
+        if match:
+            return f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{match.group(1)}"
+    return ""
 
 
 def main() -> int:
@@ -35,6 +65,7 @@ def main() -> int:
     hours_old = int(cfg.get("hours_old", 24))
     proxies = cfg.get("proxies") or None
     site_counts: dict[str, int] = {str(s): 0 for s in sites}
+    skipped_non_remote = 0
 
     for site in sites:
         for region in regions:
@@ -58,19 +89,33 @@ def main() -> int:
                         title = _safe_str(record.get("title"))
                         if not apply_url or not title:
                             continue
+                        remote_flag = _parse_is_remote(record.get("is_remote"))
+                        if remote_flag is False:
+                            skipped_non_remote += 1
+                            continue
+                        raw_loc = _safe_str(record.get("location"))
+                        if raw_loc:
+                            location = raw_loc
+                        elif remote_flag is True:
+                            location = "Remote"
+                        else:
+                            location = ""
                         min_amt = _safe_str(record.get("min_amount"))
                         max_amt = _safe_str(record.get("max_amount"))
                         curr = _safe_str(record.get("currency"))
                         comp = f"{curr} {min_amt}-{max_amt}".strip() if (min_amt or max_amt) else ""
                         payload = {
-                            "source": f"jobspy:{site}:{region.get('name', 'remote')}",
+                            "source": f"jobspy:{site}",
                             "company": _safe_str(record.get("company")) or "Unknown",
                             "title": title,
                             "apply_url": apply_url,
-                            "location": _safe_str(record.get("location")) or region.get("name", "Remote"),
+                            "location": location,
                             "description": _safe_str(record.get("description")),
                             "compensation": comp,
                             "posted_at": _safe_str(record.get("date_posted")),
+                            "detail_url": _extract_linkedin_detail_url(
+                                str(site), _safe_str(record.get("job_url")), apply_url
+                            ),
                         }
                         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
                         sys.stdout.flush()
@@ -81,7 +126,7 @@ def main() -> int:
                         file=sys.stderr,
                     )
     summary = " ".join(f"{s}={cnt}" for s, cnt in site_counts.items())
-    print(f"JobSpy summary: {summary}", file=sys.stderr)
+    print(f"JobSpy summary: {summary} skipped_non_remote={skipped_non_remote}", file=sys.stderr)
     sys.stdout.flush()
     return 0
 

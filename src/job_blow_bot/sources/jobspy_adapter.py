@@ -7,13 +7,32 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sys
+
+import httpx
 
 from job_blow_bot.config import JobSpyConfig
 from job_blow_bot.models import RawJob, SourceOutcome
 from job_blow_bot.pipeline.prefilter import clean_html
 
 logger = logging.getLogger(__name__)
+
+_LINKEDIN_GUEST_PREFIX = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/"
+_LI_LOC_RE = re.compile(
+    r'<span[^>]*class="[^"]*topcard__flavor--bullet[^"]*"[^>]*>(.*?)</span>',
+    re.IGNORECASE | re.DOTALL,
+)
+_LI_DESC_RE = re.compile(
+    r'<div[^>]*class="[^"]*show-more-less-html__markup[^"]*"[^>]*>(.*?)</div>',
+    re.IGNORECASE | re.DOTALL,
+)
+_LI_WORKPLACE_RE = re.compile(
+    r'<span[^>]*class="[^"]*workplace[^"]*"[^>]*>(.*?)</span>',
+    re.IGNORECASE | re.DOTALL,
+)
+_LI_ONSITE_RE = re.compile(r"\b(?:on-?site|in-?office)\b", re.IGNORECASE)
+_LI_HYBRID_RE = re.compile(r"\bhybrid\b", re.IGNORECASE)
 
 _SAFE_SUBPROCESS_ENV_KEYS = (
     "PATH",
@@ -48,9 +67,77 @@ def _parse_jobspy_line(line: str) -> RawJob | None:
             description=clean_html(item.get("description", ""), max_chars=4000),
             compensation=item.get("compensation", ""),
             posted_at=item.get("posted_at", ""),
+            detail_url=item.get("detail_url", ""),
         )
     except Exception:
         return None
+
+
+def parse_linkedin_guest_html(
+    raw_html: str, max_chars: int = 4000
+) -> tuple[str, str, str]:
+    """Extract (description, location, workplace) from LinkedIn guest jobPosting HTML."""
+    loc_match = _LI_LOC_RE.search(raw_html)
+    location = clean_html(loc_match.group(1), max_chars=120) if loc_match else ""
+
+    desc_match = _LI_DESC_RE.search(raw_html)
+    description = (
+        clean_html(desc_match.group(1), max_chars=max_chars) if desc_match else ""
+    )
+
+    workplace = ""
+    wp_match = _LI_WORKPLACE_RE.search(raw_html)
+    if wp_match:
+        wp_text = clean_html(wp_match.group(1), max_chars=60).lower()
+        if _LI_ONSITE_RE.search(wp_text) and "remote" not in wp_text:
+            workplace = "On-site"
+        elif _LI_HYBRID_RE.search(wp_text) and "remote" not in wp_text:
+            workplace = "Hybrid"
+        elif "remote" in wp_text:
+            workplace = "Remote"
+    elif desc_match:
+        header_text = clean_html(raw_html[: desc_match.start()], max_chars=800).lower()
+        if _LI_ONSITE_RE.search(header_text) and "remote" not in header_text:
+            workplace = "On-site"
+        elif _LI_HYBRID_RE.search(header_text) and "remote" not in header_text:
+            workplace = "Hybrid"
+
+    return description, location, workplace
+
+
+async def enrich_linkedin_description(
+    client: httpx.AsyncClient,
+    job: RawJob,
+    sem: asyncio.Semaphore,
+    max_chars: int = 4000,
+) -> None:
+    """Lazy-fetch description and workplace type for a pre-filtered LinkedIn job."""
+    if not job.detail_url.startswith(_LINKEDIN_GUEST_PREFIX) or job.description:
+        return
+    try:
+        async with sem:
+            resp = await client.get(job.detail_url, timeout=15.0)
+            resp.raise_for_status()
+            html_body = resp.text[: 512 * 1024]
+        desc, real_loc, workplace = parse_linkedin_guest_html(
+            html_body, max_chars=max_chars
+        )
+        if desc:
+            job.description = desc
+        if real_loc and (not job.location or job.location.strip().lower() == "remote"):
+            if workplace == "Remote" and "remote" not in real_loc.lower():
+                job.location = f"Remote ({real_loc})"
+            else:
+                job.location = real_loc
+        if workplace in ("On-site", "Hybrid") and workplace.lower() not in job.location.lower():
+            job.location = f"{workplace} | {job.location}".strip(" |")
+    except Exception as exc:
+        logger.warning(
+            "Failed lazy LinkedIn detail fetch for '%s @ %s': %s",
+            job.title,
+            job.company,
+            type(exc).__name__,
+        )
 
 
 async def fetch_jobspy_isolated(

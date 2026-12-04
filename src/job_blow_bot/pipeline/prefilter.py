@@ -51,12 +51,31 @@ _LOCKED_COUNTRY_LOC_RE = re.compile(
     r"\b(?:USA|U\.S\.A?\.|United\s+States|US|Canada|United\s+Kingdom|UK|England|Scotland|Ireland|Australia|New\s+Zealand|India|Singapore|Japan|South\s+Korea|Brazil|Mexico|Argentina|Colombia|LATAM|Latin\s+America|APAC|North\s+America|Americas|Germany|France|Spain|Italy|Netherlands|Sweden|Norway|Denmark|Finland|Switzerland|Austria|Belgium|Portugal|Poland|Czech(?:ia)?|Romania|Israel)\b",
     re.IGNORECASE,
 )
+_ONSITE_OR_HYBRID_LOC_RE = re.compile(
+    r"\b(?:on-?site|in-?office|hybrid)\b",
+    re.IGNORECASE,
+)
+
+
+def is_onsite_or_hybrid_location(location: str) -> bool:
+    """Return True if a listed location explicitly indicates On-site, In-office, or Hybrid."""
+    loc = (location or "").strip()
+    if not loc:
+        return False
+    loc_lower = loc.lower()
+    if loc_lower.startswith(("on-site", "onsite", "in-office", "hybrid")):
+        return True
+    return bool(_ONSITE_OR_HYBRID_LOC_RE.search(loc)) and "remote" not in loc_lower
 
 
 def is_geo_locked_location(location: str) -> bool:
     """Return True if a listed location clearly restricts the role outside Ukraine/worldwide."""
     loc = (location or "").strip()
-    if not loc or _GLOBAL_OR_UKRAINE_LOC_RE.search(loc):
+    if not loc:
+        return False
+    if is_onsite_or_hybrid_location(loc):
+        return True
+    if _GLOBAL_OR_UKRAINE_LOC_RE.search(loc):
         return False
     return bool(_US_STATE_LOC_RE.search(loc) or _LOCKED_COUNTRY_LOC_RE.search(loc))
 
@@ -138,6 +157,9 @@ def prefilter_job(job: RawJob, profile: ProfileConfig, clean_desc: str | None = 
     for kw in profile.filters.exclude_title_keywords:
         if kw.lower() in title_lower:
             return False, f"excluded_title:{kw}"
+
+    if is_onsite_or_hybrid_location(job.location):
+        return False, f"onsite_or_hybrid_location:{job.location}"
 
     desc_text = clean_desc if clean_desc is not None else clean_html(
         job.description, max_chars=profile.triage.max_description_chars

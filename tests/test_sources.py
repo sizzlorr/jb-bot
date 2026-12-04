@@ -13,7 +13,14 @@ from job_blow_bot.config import JobSpyConfig
 from job_blow_bot.models import CompanyTarget, RawJob
 from job_blow_bot.sources.ats import enrich_greenhouse_description, fetch_all_ats, verify_ats_board
 from job_blow_bot.sources.feeds import fetch_all_feeds
-from job_blow_bot.sources.jobspy_adapter import fetch_jobspy_isolated
+from job_blow_bot.sources.jobspy_adapter import (
+    enrich_linkedin_description,
+    fetch_jobspy_isolated,
+)
+from job_blow_bot.sources.jobspy_runner import (
+    _extract_linkedin_detail_url,
+    _parse_is_remote,
+)
 
 
 @pytest.mark.asyncio
@@ -279,14 +286,15 @@ async def test_jobspy_timeout_salvages_partial_jobs(monkeypatch: pytest.MonkeyPa
 
     job_line = json.dumps(
         {
-            "source": "jobspy:linkedin:Worldwide",
+            "source": "jobspy:linkedin",
             "company": "GlobalCo",
             "title": "Senior Angular Developer",
-            "apply_url": "https://example.com/jobs/angular-1",
-            "location": "Worldwide",
-            "description": "<p>B2B contractor welcome.</p>",
+            "apply_url": "https://www.linkedin.com/jobs/view/4498508438/",
+            "location": "",
+            "description": "",
             "compensation": "",
             "posted_at": "2026-12-04",
+            "detail_url": "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4498508438",
         }
     ).encode("utf-8") + b"\n"
     stdout_reader.feed_data(job_line)
@@ -336,3 +344,55 @@ async def test_jobspy_timeout_salvages_partial_jobs(monkeypatch: pytest.MonkeyPa
     assert len(outcome.jobs) == 1
     assert outcome.jobs[0].title == "Senior Angular Developer"
     assert outcome.jobs[0].company == "GlobalCo"
+    assert outcome.jobs[0].detail_url == "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4498508438"
+
+
+def test_jobspy_runner_remote_flag_and_linkedin_detail_url() -> None:
+    assert _parse_is_remote(True) is True
+    assert _parse_is_remote("true") is True
+    assert _parse_is_remote(False) is False
+    assert _parse_is_remote("False") is False
+    assert _parse_is_remote(None) is None
+    assert _parse_is_remote("nan") is None
+
+    assert (
+        _extract_linkedin_detail_url("linkedin", "https://www.linkedin.com/jobs/view/4498508438/")
+        == "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4498508438"
+    )
+    assert (
+        _extract_linkedin_detail_url(
+            "linkedin", "https://www.linkedin.com/jobs/view/ai-automation-developer-4498508438?trk=abc"
+        )
+        == "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4498508438"
+    )
+    assert _extract_linkedin_detail_url("indeed", "https://www.linkedin.com/jobs/view/4498508438/") == ""
+
+
+@pytest.mark.asyncio
+async def test_enrich_linkedin_description_detects_onsite() -> None:
+    guest_html = """
+    <div class="top-card-layout__card">
+      <span class="topcard__flavor topcard__flavor--bullet">Mumbai, Maharashtra, India</span>
+      <span class="description__job-criteria-text">On-site</span>
+    </div>
+    <div class="show-more-less-html__markup">
+      <p>AI Automation &amp; Workflow Developer using n8n and Make.com.</p>
+    </div>
+    """
+    job = RawJob(
+        source="jobspy:linkedin",
+        company="Navguide Solutions LLP",
+        title="AI Automation & Workflow Developer",
+        apply_url="https://www.linkedin.com/jobs/view/4498508438/",
+        location="",
+        detail_url="https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4498508438",
+    )
+    with respx.mock(assert_all_mocked=True) as router:
+        router.get("https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/4498508438").mock(
+            return_value=httpx.Response(200, text=guest_html)
+        )
+        async with httpx.AsyncClient() as client:
+            await enrich_linkedin_description(client, job, asyncio.Semaphore(2))
+
+    assert "n8n and Make.com" in job.description
+    assert job.location == "On-site | Mumbai, Maharashtra, India"

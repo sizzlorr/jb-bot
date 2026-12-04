@@ -29,7 +29,7 @@ from job_blow_bot.pipeline.prefilter import (
 from job_blow_bot.sources.ats import enrich_greenhouse_description, fetch_all_ats
 from job_blow_bot.sources.base import DEFAULT_HEADERS
 from job_blow_bot.sources.feeds import fetch_all_feeds
-from job_blow_bot.sources.jobspy_adapter import fetch_jobspy_isolated
+from job_blow_bot.sources.jobspy_adapter import enrich_linkedin_description, fetch_jobspy_isolated
 
 logger = logging.getLogger(__name__)
 
@@ -279,7 +279,7 @@ async def run_scan_cycle(
     del passed_jobs
     gc.collect()
 
-    # Lazy-fetch descriptions for Greenhouse candidates that passed cheap title filtering,
+    # Lazy-fetch descriptions for Greenhouse and LinkedIn candidates that passed cheap title filtering,
     # then re-run deterministic geo/keyword pre-filter before touching Gemini.
     needs_detail = [j for j in triage_batch if j.detail_url and not j.description]
     if needs_detail:
@@ -287,7 +287,14 @@ async def run_scan_cycle(
         async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=20.0, follow_redirects=True) as detail_http:
             await asyncio.gather(
                 *(
-                    enrich_greenhouse_description(
+                    enrich_linkedin_description(
+                        detail_http,
+                        job,
+                        detail_sem,
+                        max_chars=profile.triage.max_description_chars,
+                    )
+                    if job.detail_url.startswith("https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/")
+                    else enrich_greenhouse_description(
                         detail_http,
                         job,
                         detail_sem,

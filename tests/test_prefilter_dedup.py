@@ -14,6 +14,7 @@ from job_blow_bot.pipeline.prefilter import (
     is_company_target_muted,
     is_geo_locked_location,
     is_job_muted,
+    is_onsite_or_hybrid_location,
     normalize_mute_pattern,
     prefilter_job,
 )
@@ -381,3 +382,25 @@ def test_compute_remote_openness_score_ranking() -> None:
         > compute_remote_openness_score(europe_only)
         > compute_remote_openness_score(generic_remote)
     )
+
+
+def test_onsite_and_hybrid_locations_rejected_without_rescue() -> None:
+    profile = ProfileConfig(filters={"include_title_keywords": ["n8n", "angular"]})
+
+    for loc in (
+        "On-site",
+        "On-site | Mumbai, Maharashtra, India",
+        "Hybrid - London, UK",
+        "On-site | Kyiv, Ukraine",
+    ):
+        assert is_onsite_or_hybrid_location(loc) is True, loc
+        job = RawJob(
+            source="jobspy:linkedin",
+            company="Navguide",
+            title="AI Automation & Workflow Developer",
+            apply_url="https://www.linkedin.com/jobs/view/4498508438/",
+            location=loc,
+            description="n8n automation role. Independent contractor and remote worldwide.",
+        )
+        ok, reason = prefilter_job(job, profile)
+        assert not ok and "onsite_or_hybrid_location" in reason, loc
