@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import gc
 import logging
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from job_blow_bot.db.pool import create_db_pool, ensure_schema
 from job_blow_bot.db.repository import JobRepository
 from job_blow_bot.llm.gemini import GeminiClient
 from job_blow_bot.llm.triage import triage_jobs
-from job_blow_bot.models import CompanyTarget, FunnelDelta, NotifiedJob, RawJob, SourceOutcome
+from job_blow_bot.models import CompanyTarget, FunnelDelta, NotifiedJob, RawJob, ScrapeAuditEntry, SourceOutcome
 from job_blow_bot.pipeline.dedup import deduplicate_batch
 from job_blow_bot.pipeline.digest import send_digest_to_telegram, send_text_to_telegram
 from job_blow_bot.pipeline.prefilter import (
@@ -81,6 +82,31 @@ async def _collect_sources(
     return all_outcomes, all_jobs
 
 
+_ATS_PREFIXES = ("greenhouse:", "lever:", "ashby:", "workable:")
+
+
+def _log_prefilter_breakdown(reasons: Counter[str], dropped: int) -> None:
+    if not reasons:
+        return
+    summary = ", ".join(f"{k}={v}" for k, v in reasons.most_common())
+    logger.info("Pre-filter breakdown (%d dropped): %s", dropped, summary)
+
+
+def _audit_entry(
+    job: RawJob, outcome: str, reason: str, fit_score: int | None = None
+) -> ScrapeAuditEntry:
+    return ScrapeAuditEntry(
+        source=job.source,
+        company=job.company,
+        title=job.title,
+        location=job.location,
+        apply_url=job.apply_url,
+        outcome=outcome,
+        fit_score=fit_score,
+        reason=reason,
+    )
+
+
 async def run_scan_cycle(
     settings: Settings, dry_run: bool = False, notify_if_empty: bool = False
 ) -> CycleReport:
@@ -104,23 +130,47 @@ async def run_scan_cycle(
         unique_jobs = deduplicate_batch(raw_jobs)
         del raw_jobs
         gc.collect()
-        passed = [
-            j
-            for j in unique_jobs
-            if not is_job_muted(j, static_mutes) and prefilter_job(j, profile)[0]
-        ]
+        passed: list[RawJob] = []
+        dry_reasons: Counter[str] = Counter()
+        for j in unique_jobs:
+            if is_job_muted(j, static_mutes):
+                continue
+            ok, reason = prefilter_job(j, profile)
+            if ok:
+                passed.append(j)
+            else:
+                dry_reasons[reason.split(":", 1)[0]] += 1
+        passed.sort(
+            key=lambda j: (
+                -compute_priority_score(j, profile),
+                -compute_remote_openness_score(j),
+                0 if j.source.startswith(_ATS_PREFIXES) else 1,
+            )
+        )
+        dropped_count = len(unique_jobs) - len(passed)
         report = CycleReport(
             sources_ok=sum(1 for o in outcomes if o.ok),
             sources_failed=sum(1 for o in outcomes if not o.ok),
             scraped=scraped_count,
             batch_unique=len(unique_jobs),
             new_candidates=len(unique_jobs),
-            pre_filtered_out=len(unique_jobs) - len(passed),
+            pre_filtered_out=dropped_count,
             triaged=0,
             geo_rejected=0,
             low_score=0,
             notified=0,
         )
+        _log_prefilter_breakdown(dry_reasons, dropped_count)
+        for j in passed[:15]:
+            logger.info(
+                "Dry-run pass [prio=%d open=%d] %s @ %s (%s, loc=%r)",
+                compute_priority_score(j, profile),
+                compute_remote_openness_score(j),
+                j.title,
+                j.company,
+                j.source,
+                j.location,
+            )
         logger.info(
             "Dry-run complete: sources ok=%d failed=%d | scraped=%d unique=%d passed_prefilter=%d filtered_out=%d",
             report.sources_ok,
@@ -186,29 +236,33 @@ async def run_scan_cycle(
     # Step 4: Drop muted companies/domains (without marking seen so /unmute restores them) and pre-filter.
     passed_jobs: list[RawJob] = []
     seen_entries: list[tuple[str, str, str, str]] = []
+    audit_entries: list[ScrapeAuditEntry] = []
+    prefilter_reasons: Counter[str] = Counter()
     pre_filtered_out = 0
     muted_skipped = 0
     for job in new_jobs:
         if is_job_muted(job, muted_patterns):
             muted_skipped += 1
             continue
-        ok, _ = prefilter_job(job, profile)
+        ok, reason = prefilter_job(job, profile)
         if ok:
             passed_jobs.append(job)
         else:
             pre_filtered_out += 1
+            prefilter_reasons[reason.split(":", 1)[0]] += 1
             seen_entries.append((job.dedup_hash, job.url_hash, job.source, "pre_filtered"))
+            audit_entries.append(_audit_entry(job, "pre_filtered", reason))
     if muted_skipped:
         logger.info("Filtered out %d job(s) matching muted companies/domains.", muted_skipped)
+    _log_prefilter_breakdown(prefilter_reasons, pre_filtered_out)
 
     # Prioritize priority_keywords (Angular, UI/UX Developer, hands-on n8n) first, then direct ATS boards,
     # and cap per-cycle Gemini evaluations to protect free-tier RPD.
-    ats_prefixes = ("greenhouse:", "lever:", "ashby:", "workable:")
     passed_jobs.sort(
         key=lambda j: (
             -compute_priority_score(j, profile),
             -compute_remote_openness_score(j),
-            0 if j.source.startswith(ats_prefixes) else 1,
+            0 if j.source.startswith(_ATS_PREFIXES) else 1,
         )
     )
     triage_cap = profile.triage.max_triage_per_cycle
@@ -243,13 +297,19 @@ async def run_scan_cycle(
                 )
             )
         refined_batch: list[RawJob] = []
+        enriched_reasons: Counter[str] = Counter()
+        enriched_dropped = 0
         for job in triage_batch:
-            ok, _ = prefilter_job(job, profile)
+            ok, reason = prefilter_job(job, profile)
             if ok:
                 refined_batch.append(job)
             else:
                 pre_filtered_out += 1
+                enriched_dropped += 1
+                enriched_reasons[reason.split(":", 1)[0]] += 1
                 seen_entries.append((job.dedup_hash, job.url_hash, job.source, "pre_filtered"))
+                audit_entries.append(_audit_entry(job, "pre_filtered", reason))
+        _log_prefilter_breakdown(enriched_reasons, enriched_dropped)
         triage_batch = refined_batch
 
     # Step 5: Tier-1 Gemini triage in memory (with RPM limiter & daily quota breaker).
@@ -270,14 +330,51 @@ async def run_scan_cycle(
     for job, result in triaged_pairs:
         if not result.geo_eligible:
             geo_rejected += 1
+            reason = result.geo_reason or "geo_rejected"
             seen_entries.append((job.dedup_hash, job.url_hash, job.source, "geo_rejected"))
+            audit_entries.append(_audit_entry(job, "geo_rejected", reason, fit_score=result.fit_score))
+            logger.info(
+                "Triage [geo_rejected %d/10] %s @ %s (%s, loc=%r) | %s",
+                result.fit_score,
+                job.title,
+                job.company,
+                job.source,
+                job.location,
+                reason,
+            )
             continue
         if result.fit_score < profile.triage.min_fit_score:
             low_score += 1
+            reason = (
+                f"{result.summary} | geo: {result.geo_reason}".strip(" |")
+                if result.summary
+                else result.geo_reason
+            )
             seen_entries.append((job.dedup_hash, job.url_hash, job.source, "low_score"))
+            audit_entries.append(_audit_entry(job, "low_score", reason, fit_score=result.fit_score))
+            logger.info(
+                "Triage [low_score %d/10] %s @ %s (%s, loc=%r) | %s",
+                result.fit_score,
+                job.title,
+                job.company,
+                job.source,
+                job.location,
+                reason,
+            )
             continue
 
+        qual_reason = result.geo_reason or result.summary
         seen_entries.append((job.dedup_hash, job.url_hash, job.source, "qualified"))
+        audit_entries.append(_audit_entry(job, "qualified", qual_reason, fit_score=result.fit_score))
+        logger.info(
+            "Triage [qualified %d/10] %s @ %s (%s, loc=%r) | %s",
+            result.fit_score,
+            job.title,
+            job.company,
+            job.source,
+            job.location,
+            qual_reason,
+        )
         qualified.append(
             NotifiedJob(
                 dedup_hash=job.dedup_hash,
@@ -302,6 +399,7 @@ async def run_scan_cycle(
     try:
         repo = JobRepository(pool)
         await repo.record_seen_jobs(seen_entries)
+        await repo.record_scrape_audit(audit_entries)
         await repo.upsert_queued_jobs(qualified)
         pending_digest = await repo.get_queued_jobs(limit=profile.triage.max_alerts_per_digest)
 
@@ -351,6 +449,7 @@ async def run_scan_cycle(
         cleanup = await repo.cleanup_expired_records(
             notified_retention_hours=settings.notified_retention_hours,
             seen_retention_days=settings.seen_retention_days,
+            audit_retention_hours=settings.audit_retention_hours,
         )
         logger.info(
             "Cycle complete: sources=%d/%d | new=%d pre_filtered=%d triaged=%d geo_rej=%d low=%d notified=%d | pruned_jobs=%d pruned_seen=%d",

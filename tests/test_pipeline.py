@@ -213,6 +213,9 @@ def test_repository_uses_parameterized_sql_and_8h_ttl() -> None:
     assert "CREATE TABLE IF NOT EXISTS funnel_stats" in schema_sql
     assert "CREATE TABLE IF NOT EXISTS ats_companies" in schema_sql
     assert "CREATE TABLE IF NOT EXISTS muted_companies" in schema_sql
+    assert "CREATE TABLE IF NOT EXISTS scrape_audit" in schema_sql
+    assert "record_scrape_audit" in src
+    assert "list_recent_scrapes" in src
 
 
 @pytest.mark.asyncio
@@ -316,3 +319,100 @@ def test_keyboard_rejects_non_http_apply_url() -> None:
 
     assert all("url" not in btn for row in card_kb["inline_keyboard"] for btn in row)
     assert all("url" not in btn for row in exp_kb["inline_keyboard"] for btn in row)
+
+
+def test_recent_command_parsing_and_formatting() -> None:
+    from job_blow_bot.bot.handlers import parse_recent_args
+
+    assert parse_recent_args(["/recent"]) == ("all", 15)
+    assert parse_recent_args(["/recent", "20"]) == ("all", 20)
+    assert parse_recent_args(["/recent", "geo"]) == ("geo_rejected", 15)
+    assert parse_recent_args(["/recent", "triaged", "50"]) == ("triaged", 30)
+    assert parse_recent_args(["/recent", "low", "5"]) == ("low_score", 5)
+    assert parse_recent_args(["/recent", "prefilter"]) == ("pre_filtered", 15)
+    assert parse_recent_args(["/recent", "qualified", "0"]) == ("qualified", 1)
+    assert parse_recent_args(["/recent", "bogus"]) is None
+    assert parse_recent_args(["/recent", "geo", "abc"]) is None
+
+
+@pytest.mark.asyncio
+async def test_recent_telegram_command_and_escaping() -> None:
+    import datetime
+    from unittest.mock import AsyncMock
+    from job_blow_bot.bot.handlers import BotDeps, handle_update
+    from job_blow_bot.bot.middleware import SingleUserAuthGuard
+    from job_blow_bot.config import Settings
+    from job_blow_bot.models import ScrapeAuditEntry
+
+    uid = 999999
+    repo = AsyncMock()
+    repo.list_recent_scrapes.return_value = [
+        ScrapeAuditEntry(
+            source="remoteok",
+            company="Acme <Corp>",
+            title="Angular <script>alert(1)</script> Dev",
+            location="Worldwide",
+            apply_url="https://example.com/jobs/1",
+            outcome="qualified",
+            fit_score=9,
+            reason="Worldwide B2B ok <script>x</script>",
+            scraped_at=datetime.datetime(2026, 12, 4, 14, 5, tzinfo=datetime.timezone.utc),
+        ),
+        ScrapeAuditEntry(
+            source="jobspy:indeed",
+            company="BadUrlCo",
+            title="UI/UX Engineer",
+            location="Remote, USA",
+            apply_url="javascript:alert(1)",
+            outcome="geo_rejected",
+            fit_score=7,
+            reason="Requires US residency",
+        ),
+    ]
+    repo.get_recent_scrape_summary.return_value = {
+        "pre_filtered": 12,
+        "geo_rejected": 3,
+        "low_score": 2,
+        "qualified": 1,
+    }
+
+    tg = AsyncMock()
+    deps = BotDeps(
+        settings=Settings(allowed_telegram_user_id=uid),
+        repo=repo,
+        http_client=AsyncMock(),
+        tg=tg,
+        gemini=None,
+        auth=SingleUserAuthGuard(uid),
+    )
+
+    msg = {
+        "update_id": 10,
+        "message": {
+            "message_id": 10,
+            "chat": {"id": uid},
+            "from": {"id": uid},
+            "text": "/recent triaged 10",
+        },
+    }
+    assert await handle_update(msg, deps) is True
+    repo.list_recent_scrapes.assert_awaited_with(outcome_filter="triaged", limit=10)
+    sent = tg.send_message.call_args_list[-1].args[1]
+    assert "<script>" not in sent
+    assert "&lt;script&gt;" in sent
+    assert "javascript:alert(1)" not in sent
+    assert "https://example.com/jobs/1" in sent
+    assert "14:05 UTC" in sent
+
+    bad_msg = {
+        "update_id": 11,
+        "message": {
+            "message_id": 11,
+            "chat": {"id": uid},
+            "from": {"id": uid},
+            "text": "/recent invalid",
+        },
+    }
+    assert await handle_update(bad_msg, deps) is True
+    usage_text = tg.send_message.call_args_list[-1].args[1]
+    assert "Usage:" in usage_text

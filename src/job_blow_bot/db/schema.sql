@@ -66,3 +66,22 @@ CREATE TABLE IF NOT EXISTS muted_companies (
 
 CREATE INDEX IF NOT EXISTS idx_muted_companies_until
     ON muted_companies (muted_until);
+
+CREATE TABLE IF NOT EXISTS scrape_audit (
+    id BIGSERIAL PRIMARY KEY,
+    scraped_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    source TEXT NOT NULL,
+    company TEXT NOT NULL,
+    title TEXT NOT NULL,
+    location TEXT NOT NULL DEFAULT '',
+    apply_url TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL CHECK (outcome IN ('pre_filtered', 'geo_rejected', 'low_score', 'qualified')),
+    fit_score SMALLINT,
+    reason TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_scrape_audit_scraped_at
+    ON scrape_audit (scraped_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_scrape_audit_outcome_scraped_at
+    ON scrape_audit (outcome, scraped_at DESC);

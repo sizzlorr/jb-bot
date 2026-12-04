@@ -7,7 +7,7 @@ from uuid import UUID
 
 import asyncpg
 
-from job_blow_bot.models import CompanyTarget, FunnelDelta, NotifiedJob
+from job_blow_bot.models import CompanyTarget, FunnelDelta, NotifiedJob, ScrapeAuditEntry
 
 
 def _row_to_job(row: asyncpg.Record) -> NotifiedJob:
@@ -365,8 +365,9 @@ class JobRepository:
         notified_retention_hours: int = 8,
         seen_retention_days: int = 45,
         queued_retention_hours: int = 24,
+        audit_retention_hours: int = 72,
     ) -> dict[str, int]:
-        """Prune expired notified/ignored jobs (8h TTL), stale queued jobs (24h), old seen_jobs, and expired mutes."""
+        """Prune expired notified/ignored jobs (8h TTL), stale queued jobs (24h), old seen_jobs, audit logs, and expired mutes."""
         async with self._pool.acquire() as conn:
             deleted_jobs = await conn.fetchval(
                 """
@@ -407,10 +408,22 @@ class JobRepository:
                 SELECT count(*) FROM deleted
                 """
             )
+            deleted_audit = await conn.fetchval(
+                """
+                WITH deleted AS (
+                    DELETE FROM scrape_audit
+                    WHERE scraped_at < now() - make_interval(hours => $1)
+                    RETURNING 1
+                )
+                SELECT count(*) FROM deleted
+                """,
+                audit_retention_hours,
+            )
         return {
             "jobs_deleted": int(deleted_jobs or 0),
             "seen_deleted": int(deleted_seen or 0),
             "mutes_deleted": int(deleted_mutes or 0),
+            "audit_deleted": int(deleted_audit or 0),
         }
 
     async def mute_company(
@@ -496,3 +509,112 @@ class JobRepository:
                 days,
             )
         return int(count or 0)
+
+    async def record_scrape_audit(self, entries: list[ScrapeAuditEntry]) -> int:
+        """Persist evaluated job outcomes for manual monitoring and prompt tuning."""
+        if not entries:
+            return 0
+        rows = [
+            (
+                e.source[:80],
+                e.company[:120],
+                e.title[:200],
+                e.location[:120],
+                e.apply_url[:500],
+                e.outcome,
+                e.fit_score,
+                e.reason[:300],
+            )
+            for e in entries
+        ]
+        async with self._pool.acquire() as conn:
+            await conn.executemany(
+                """
+                INSERT INTO scrape_audit (
+                    source, company, title, location, apply_url, outcome, fit_score, reason
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                """,
+                rows,
+            )
+        return len(rows)
+
+    async def list_recent_scrapes(
+        self, outcome_filter: str = "all", limit: int = 15
+    ) -> list[ScrapeAuditEntry]:
+        """Return recent evaluated jobs filtered by outcome ('all', 'triaged', or a single outcome)."""
+        clamped = max(1, min(50, limit))
+        async with self._pool.acquire() as conn:
+            if outcome_filter == "all":
+                rows = await conn.fetch(
+                    """
+                    SELECT source, company, title, location, apply_url, outcome, fit_score, reason, scraped_at
+                    FROM scrape_audit
+                    ORDER BY scraped_at DESC, id DESC
+                    LIMIT $1
+                    """,
+                    clamped,
+                )
+            elif outcome_filter == "triaged":
+                rows = await conn.fetch(
+                    """
+                    SELECT source, company, title, location, apply_url, outcome, fit_score, reason, scraped_at
+                    FROM scrape_audit
+                    WHERE outcome IN ('qualified', 'geo_rejected', 'low_score')
+                    ORDER BY scraped_at DESC, id DESC
+                    LIMIT $1
+                    """,
+                    clamped,
+                )
+            elif outcome_filter in ("pre_filtered", "geo_rejected", "low_score", "qualified"):
+                rows = await conn.fetch(
+                    """
+                    SELECT source, company, title, location, apply_url, outcome, fit_score, reason, scraped_at
+                    FROM scrape_audit
+                    WHERE outcome = $1
+                    ORDER BY scraped_at DESC, id DESC
+                    LIMIT $2
+                    """,
+                    outcome_filter,
+                    clamped,
+                )
+            else:
+                raise ValueError(f"Unsupported outcome_filter: {outcome_filter}")
+        return [
+            ScrapeAuditEntry(
+                source=str(r["source"]),
+                company=str(r["company"]),
+                title=str(r["title"]),
+                location=str(r["location"] or ""),
+                apply_url=str(r["apply_url"] or ""),
+                outcome=str(r["outcome"]),
+                fit_score=r["fit_score"],
+                reason=str(r["reason"] or ""),
+                scraped_at=r["scraped_at"],
+            )
+            for r in rows
+        ]
+
+    async def get_recent_scrape_summary(self, hours: int = 24) -> dict[str, int]:
+        """Return counts per outcome for scrape_audit rows within the last `hours`."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT outcome, count(*) AS cnt
+                FROM scrape_audit
+                WHERE scraped_at >= now() - make_interval(hours => $1)
+                GROUP BY outcome
+                """,
+                hours,
+            )
+        counts = {
+            "pre_filtered": 0,
+            "geo_rejected": 0,
+            "low_score": 0,
+            "qualified": 0,
+        }
+        for r in rows:
+            key = str(r["outcome"])
+            if key in counts:
+                counts[key] = int(r["cnt"])
+        return counts

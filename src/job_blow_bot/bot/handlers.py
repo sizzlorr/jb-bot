@@ -19,7 +19,7 @@ from job_blow_bot.config import Settings, load_profile_config
 from job_blow_bot.db.repository import JobRepository
 from job_blow_bot.llm.drafter import draft_application, validate_public_http_url
 from job_blow_bot.llm.gemini import DailyQuotaExhaustedError, GeminiClient, GeminiError
-from job_blow_bot.models import FunnelDelta
+from job_blow_bot.models import FunnelDelta, ScrapeAuditEntry
 from job_blow_bot.pipeline.digest import format_job_card
 from job_blow_bot.pipeline.prefilter import compact_company_key, normalize_mute_pattern
 from job_blow_bot.sources.ats import verify_ats_board
@@ -29,6 +29,99 @@ logger = logging.getLogger(__name__)
 CALLBACK_PATTERN = re.compile(r"^(open|draft|apply|ignore):([0-9a-f]{32})(?::(\d{1,2}))?$")
 SLUG_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 VALID_PROVIDERS = frozenset({"greenhouse", "lever", "ashby", "workable"})
+
+_RECENT_FILTER_ALIASES = {
+    "all": "all",
+    "triaged": "triaged",
+    "llm": "triaged",
+    "gemini": "triaged",
+    "geo": "geo_rejected",
+    "geo_rejected": "geo_rejected",
+    "low": "low_score",
+    "low_score": "low_score",
+    "pre": "pre_filtered",
+    "prefilter": "pre_filtered",
+    "pre_filtered": "pre_filtered",
+    "ok": "qualified",
+    "qualified": "qualified",
+    "match": "qualified",
+    "matches": "qualified",
+}
+_OUTCOME_EMOJI = {
+    "qualified": "✅",
+    "geo_rejected": "🌍",
+    "low_score": "📉",
+    "pre_filtered": "🧹",
+}
+
+
+def parse_recent_args(parts: list[str]) -> tuple[str, int] | None:
+    """Parse /recent [filter] [limit] arguments into (outcome_filter, clamped_limit)."""
+    if len(parts) == 1:
+        return "all", 15
+    if len(parts) == 2:
+        arg = parts[1].strip().lower()
+        if arg.isdigit():
+            return "all", max(1, min(30, int(arg)))
+        if arg in _RECENT_FILTER_ALIASES:
+            return _RECENT_FILTER_ALIASES[arg], 15
+        return None
+    if len(parts) == 3:
+        flt = parts[1].strip().lower()
+        lim = parts[2].strip()
+        if flt in _RECENT_FILTER_ALIASES and lim.isdigit():
+            return _RECENT_FILTER_ALIASES[flt], max(1, min(30, int(lim)))
+        return None
+    return None
+
+
+def _format_recent_scrapes(
+    entries: list[ScrapeAuditEntry],
+    summary_24h: dict[str, int],
+    outcome_filter: str,
+) -> str:
+    header = (
+        f"🔍 <b>Recent Scraped Positions</b> (filter: <code>{html.escape(outcome_filter)}</code>)\n"
+        f"<i>Last 24h: ✅ {summary_24h.get('qualified', 0)} qualified | "
+        f"🌍 {summary_24h.get('geo_rejected', 0)} geo_rej | "
+        f"📉 {summary_24h.get('low_score', 0)} low | "
+        f"🧹 {summary_24h.get('pre_filtered', 0)} pre_filt</i>"
+    )
+    if not entries:
+        return (
+            f"{header}\n\n"
+            "No scraped positions recorded for this filter yet. Trigger /scan to populate."
+        )
+
+    blocks = [header]
+    for e in entries:
+        emoji = _OUTCOME_EMOJI.get(e.outcome, "•")
+        title_esc = html.escape(e.title)
+        url = (e.apply_url or "").strip()
+        if url.lower().startswith(("http://", "https://")):
+            title_part = f"<a href=\"{html.escape(url, quote=True)}\"><b>{title_esc}</b></a>"
+        else:
+            title_part = f"<b>{title_esc}</b>"
+        line1 = (
+            f"{emoji} {title_part} @ <b>{html.escape(e.company)}</b> "
+            f"[<code>{html.escape(e.source)}</code>]"
+        )
+
+        meta: list[str] = []
+        if e.scraped_at is not None:
+            meta.append(e.scraped_at.strftime("%H:%M UTC"))
+        meta.append(html.escape(e.location or "Unspecified"))
+        if e.fit_score is not None:
+            meta.append(f"{e.fit_score}/10")
+        meta.append(html.escape(e.outcome))
+        reason = (e.reason or "").strip()
+        if len(reason) > 160:
+            reason = reason[:157].rstrip() + "..."
+        line2 = f"   {' · '.join(meta)}"
+        if reason:
+            line2 += f" — <i>{html.escape(reason)}</i>"
+        blocks.append(f"{line1}\n{line2}")
+    return "\n\n".join(blocks)
 
 
 @dataclass(slots=True)
@@ -137,6 +230,7 @@ async def _handle_message(message: dict[str, Any], deps: BotDeps) -> None:
             chat_id,
             "🤖 <b>Job Blow Bot — Remote Co-Pilot</b>\n\n"
             "• /scan — Trigger an immediate worldwide scan\n"
+            "• /recent [all|triaged|geo|low|prefilter|qualified] [N] — Inspect recently scraped positions &amp; filter reasons\n"
             "• /stats — View scraping &amp; application funnel stats\n"
             "• /companies — List tracked ATS company boards\n"
             "• /add_company &lt;provider&gt; &lt;slug&gt; — Add Greenhouse/Lever/Ashby/Workable board\n"
@@ -171,6 +265,25 @@ async def _handle_message(message: dict[str, Any], deps: BotDeps) -> None:
     if cmd == "/stats":
         stats = await deps.repo.get_funnel_stats()
         await deps.tg.send_message(chat_id, _format_stats_message(stats))
+        return
+
+    if cmd == "/recent":
+        parsed_recent = parse_recent_args(parts)
+        if parsed_recent is None:
+            await deps.tg.send_message(
+                chat_id,
+                "Usage: <code>/recent [all|triaged|geo|low|prefilter|qualified] [1-30]</code>\n"
+                "Examples: <code>/recent</code>, <code>/recent triaged 20</code>, <code>/recent geo</code>",
+            )
+            return
+        outcome_filter, limit = parsed_recent
+        entries = await deps.repo.list_recent_scrapes(
+            outcome_filter=outcome_filter, limit=limit
+        )
+        summary_24h = await deps.repo.get_recent_scrape_summary(hours=24)
+        text_msg = _format_recent_scrapes(entries, summary_24h, outcome_filter)
+        for chunk in _chunk_text(text_msg):
+            await deps.tg.send_message(chat_id, chunk)
         return
 
     if cmd == "/companies":

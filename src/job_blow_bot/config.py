@@ -104,6 +104,7 @@ class Settings(BaseSettings):
 
     notified_retention_hours: int = Field(default=8, ge=1, le=720)
     seen_retention_days: int = Field(default=45, ge=1, le=365)
+    audit_retention_hours: int = Field(default=72, ge=1, le=720)
 
     worker_trigger_host: str = "127.0.0.1"
     worker_trigger_port: int = Field(default=8765, ge=1024, le=65535)

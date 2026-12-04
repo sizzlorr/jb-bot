@@ -95,3 +95,18 @@ class FunnelDelta:
     drafted: int = 0
     applied: int = 0
     ignored: int = 0
+
+
+@dataclass(slots=True)
+class ScrapeAuditEntry:
+    """Compact audit record of an evaluated job for manual monitoring and prompt tuning."""
+
+    source: str
+    company: str
+    title: str
+    location: str
+    apply_url: str
+    outcome: str
+    fit_score: int | None = None
+    reason: str = ""
+    scraped_at: datetime | None = None
